@@ -286,6 +286,53 @@ mod tests {
     use std::net::Ipv6Addr;
 
     #[test]
+    fn failed_enumeration_returns_empty_without_freeing_a_list() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static FREED: AtomicBool = AtomicBool::new(false);
+        extern "C" fn fail(_: *mut *mut libc::ifaddrs) -> libc::c_int {
+            -1
+        }
+        extern "C" fn record_free(_: *mut libc::ifaddrs) {
+            FREED.store(true, Ordering::Relaxed);
+        }
+        assert!(super::unix_interfaces_inner(fail, record_free).is_empty());
+        assert!(!FREED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn duplicate_ipv6_keeps_first_metadata_and_preserves_alignment() {
+        use crate::interface::ipv6_addr_flags::Ipv6AddrFlags;
+
+        let local = "fe80::1/64".parse().unwrap();
+        let global = "2001:db8::1/64".parse().unwrap();
+        let temporary = Ipv6AddrFlags {
+            temporary: true,
+            ..Default::default()
+        };
+        let unknown = Ipv6AddrFlags::default();
+        let mut addresses = Vec::new();
+        let mut scopes = Vec::new();
+        let mut flags = Vec::new();
+        let mut push = |net, scope, metadata| {
+            super::push_ipv6(
+                &mut addresses,
+                &mut scopes,
+                &mut flags,
+                net,
+                scope,
+                metadata,
+            )
+        };
+        assert!(push(local, 7, temporary));
+        assert!(!push(local, 9, unknown));
+        assert!(push(global, 0, unknown));
+        assert_eq!(addresses, [local, global]);
+        assert_eq!(scopes, [7, 0]);
+        assert_eq!(flags, [temporary, unknown]);
+    }
+
+    #[test]
     fn preserves_non_zero_ipv6_scope_id() {
         let addr = "fe80::1".parse::<Ipv6Addr>().unwrap();
         assert_eq!(resolve_ipv6_scope_id(&addr, Some(9), 3), 9);
