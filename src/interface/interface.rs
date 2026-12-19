@@ -132,11 +132,16 @@ pub struct Interface {
 }
 
 impl Interface {
-    /// Returns the interface currently selected as the system default route.
+    /// Returns the [default interface](crate::default_interface) with the original string errors.
     #[cfg(feature = "gateway")]
+    #[deprecated(
+        since = "1.0.0",
+        note = "Use `netdev::default_interface()`, which returns `DefaultRouteError` on failure."
+    )]
     pub fn default() -> Result<Interface, String> {
-        super::resolve_default_interface(super::collect_snapshot())
+        super::default_interface().map_err(crate::route::DefaultRouteError::into_legacy_message)
     }
+
     /// Returns an empty placeholder interface.
     pub fn dummy() -> Interface {
         Interface {

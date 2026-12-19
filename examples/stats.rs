@@ -3,8 +3,8 @@ use std::time::{Duration, SystemTime};
 
 use netdev::{self, Interface};
 
-fn main() -> std::io::Result<()> {
-    let mut iface = netdev::get_default_interface().expect("No default interface found");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut iface = netdev::default_interface()?;
     println!(
         "Monitoring default interface: [{}]{}\n",
         iface.index, iface.name

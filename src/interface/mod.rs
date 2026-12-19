@@ -8,19 +8,49 @@ pub mod types;
 use crate::interface::interface::Interface;
 
 #[cfg(feature = "gateway")]
+use crate::route::DefaultRouteError;
+#[cfg(feature = "gateway")]
 use std::net::IpAddr;
 
-/// Returns the interface currently used for the system's default route.
+/// Returns the default interface from a fresh snapshot.
 ///
-/// This function is available when the `gateway` feature is enabled.
+/// The first interface marked as default wins. Linux considers more-specific
+/// routes during discovery. On other platforms, if no interface is marked,
+/// the lookup tries to match the [source address](crate::net::ip::local_ip_addr)
+/// and leaves the selected interface's `default` flag unchanged.
+/// A selected interface may have no gateway.
 ///
-/// Selection can use the source address from [`crate::net::ip::get_local_ipaddr`].
-/// Linux consults the route table to avoid destinations covered by more-specific routes.
-/// With a fixed probe destination, a more-specific route can select a different interface.
-/// Returns an error if the platform data and source address do not identify an interface.
+/// # Errors
+///
+/// Returns [`DefaultRouteError::SelectionUnavailable`] if selection failed without
+/// a fallback source, or [`DefaultRouteError::NoMatchingInterface`] if the fallback
+/// source did not match any interface.
+///
+/// # Examples
+///
+/// Callers returning `Result<_, String>` can format the error for display.
+/// The resulting text may differ from the original 0.x messages.
+///
+/// ```no_run
+/// # fn main() -> Result<(), String> {
+/// let interface = netdev::default_interface().map_err(|err| err.to_string())?;
+/// println!("{}", interface.name);
+/// # Ok(())
+/// # }
+/// ```
 #[cfg(feature = "gateway")]
-pub fn get_default_interface() -> Result<Interface, String> {
+pub fn default_interface() -> Result<Interface, DefaultRouteError> {
     resolve_default_interface(collect_snapshot())
+}
+
+/// Returns the [default interface](default_interface) with the original string errors.
+#[cfg(feature = "gateway")]
+#[deprecated(
+    since = "1.0.0",
+    note = "Use `netdev::default_interface()`, which returns `DefaultRouteError` on failure."
+)]
+pub fn get_default_interface() -> Result<Interface, String> {
+    default_interface().map_err(DefaultRouteError::into_legacy_message)
 }
 
 /// Returns a list of the network interfaces.
@@ -63,13 +93,15 @@ pub(crate) fn default_interface_position(ifaces: &[Interface], local_ip: IpAddr)
 }
 
 #[cfg(feature = "gateway")]
-pub(crate) fn resolve_default_interface(ifaces: Vec<Interface>) -> Result<Interface, String> {
+pub(crate) fn resolve_default_interface(
+    ifaces: Vec<Interface>,
+) -> Result<Interface, DefaultRouteError> {
     resolve_with_source(ifaces, || {
         // Linux already performed the source lookup against its route snapshot.
         if cfg!(target_os = "linux") {
             None
         } else {
-            crate::net::ip::get_local_ipaddr()
+            crate::net::ip::local_ip_addr()
         }
     })
 }
@@ -78,14 +110,14 @@ pub(crate) fn resolve_default_interface(ifaces: Vec<Interface>) -> Result<Interf
 fn resolve_with_source(
     mut ifaces: Vec<Interface>,
     source: impl FnOnce() -> Option<IpAddr>,
-) -> Result<Interface, String> {
+) -> Result<Interface, DefaultRouteError> {
     if let Some(pos) = ifaces.iter().position(|iface| iface.default) {
         return Ok(ifaces.swap_remove(pos));
     }
 
-    let local_ip = source().ok_or_else(|| String::from("Local IP address not found"))?;
+    let local_ip = source().ok_or(DefaultRouteError::SelectionUnavailable)?;
     let pos = default_interface_position(&ifaces, local_ip)
-        .ok_or_else(|| String::from("Default interface not found"))?;
+        .ok_or(DefaultRouteError::NoMatchingInterface)?;
     Ok(ifaces.swap_remove(pos))
 }
 
@@ -124,6 +156,7 @@ pub(crate) fn collect_snapshot() -> Vec<Interface> {
 mod tests {
     use crate::interface::types::InterfaceType;
     use crate::interface::{default_interface_position, interface::Interface};
+    use crate::route::DefaultRouteError;
     use ipnet::{Ipv4Net, Ipv6Net};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -165,11 +198,11 @@ mod tests {
         }];
         assert_eq!(
             super::resolve_with_source(rows.clone(), || None),
-            Err("Local IP address not found".into())
+            Err(DefaultRouteError::SelectionUnavailable)
         );
         assert_eq!(
             super::resolve_with_source(rows, || Some("192.0.2.1".parse().unwrap())),
-            Err("Default interface not found".into())
+            Err(DefaultRouteError::NoMatchingInterface)
         );
     }
 
@@ -222,7 +255,7 @@ mod tests {
     fn unmarked_linux_snapshot_preserves_the_lookup_error() {
         assert_eq!(
             super::resolve_default_interface(vec![Interface::dummy()]),
-            Err("Local IP address not found".into())
+            Err(DefaultRouteError::SelectionUnavailable)
         );
     }
 

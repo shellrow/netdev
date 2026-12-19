@@ -65,7 +65,7 @@ pub fn interfaces() -> Vec<Interface> {
         );
         apply_default_path(
             &mut ifaces,
-            crate::net::ip::get_local_ipaddr(),
+            crate::net::ip::local_ip_addr(),
             nw_path_snapshot.as_ref(),
             super::dns::get_system_dns_conf,
         );

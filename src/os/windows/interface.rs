@@ -22,7 +22,7 @@ use std::ffi::CStr;
 #[cfg(feature = "gateway")]
 use crate::net::device::NetworkDevice;
 #[cfg(feature = "gateway")]
-use crate::net::ip::get_local_ipaddr;
+use crate::net::ip::local_ip_addr;
 use std::mem::MaybeUninit;
 #[cfg(feature = "gateway")]
 use std::net::Ipv4Addr;
@@ -300,7 +300,7 @@ pub fn interfaces() -> Vec<Interface> {
         return Vec::new();
     };
     #[cfg(feature = "gateway")]
-    let local_ip = get_local_ipaddr();
+    let local_ip = local_ip_addr();
     adapters
         .iter()
         .filter_map(|cur| {

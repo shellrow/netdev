@@ -1,7 +1,7 @@
 // This example shows how to get the default network interface and its properties.
 
 fn main() {
-    match netdev::get_default_interface() {
+    match netdev::default_interface() {
         Ok(interface) => {
             println!("Default Interface:");
             println!("\tIndex: {}", interface.index);
