@@ -12,6 +12,6 @@ use crate::{interface::interface::Interface, os::unix::interface::unix_interface
 /// yet, so `netdev::default_gateway()` will return `Err` until that lands.
 /// `netdev::default_interface()` still works, since it falls back to matching the
 /// locally-routed source IP against each interface's addresses.
-pub fn interfaces() -> Vec<Interface> {
-    unix_interfaces()
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
+    unix_interfaces(ifaces);
 }

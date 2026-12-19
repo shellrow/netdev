@@ -213,7 +213,7 @@ pub fn interfaces() -> Vec<Interface> {
         }
         Err(_) => {
             // fallback: unix ifaddrs
-            ifaces = unix_interfaces();
+            unix_interfaces(&mut ifaces);
         }
     }
 

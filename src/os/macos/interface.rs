@@ -12,8 +12,8 @@ use crate::{
 
 use std::collections::HashMap;
 
-pub fn interfaces() -> Vec<Interface> {
-    let mut ifaces: Vec<Interface> = unix_interfaces();
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
+    unix_interfaces(ifaces);
 
     let if_extra_map: HashMap<String, SCInterface> = match read_sc_plist_interface_map() {
         Ok(map) => map,
@@ -28,7 +28,7 @@ pub fn interfaces() -> Vec<Interface> {
     #[cfg(feature = "gateway")]
     let gateway_map = crate::os::darwin::route::get_gateway_map();
 
-    for iface in &mut ifaces {
+    for iface in ifaces.iter_mut() {
         // If interface type is Ethernet, try to get a more accurate type
         if iface.if_type == InterfaceType::Ethernet {
             let ft: InterfaceType = get_functional_type(&iface.name);
@@ -59,14 +59,12 @@ pub fn interfaces() -> Vec<Interface> {
 
     #[cfg(feature = "gateway")]
     {
-        attach_gateways(&mut ifaces, gateway_map, std::convert::identity);
+        attach_gateways(ifaces, gateway_map, std::convert::identity);
         mark_default(
-            &mut ifaces,
+            ifaces,
             crate::net::ip::local_ip_addr(),
             None,
             crate::os::unix::dns::get_system_dns_conf,
         );
     }
-
-    ifaces
 }
