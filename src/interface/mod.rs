@@ -20,38 +20,41 @@ use std::net::IpAddr;
 /// Returns an error if the platform data and source address do not identify an interface.
 #[cfg(feature = "gateway")]
 pub fn get_default_interface() -> Result<Interface, String> {
-    resolve_default_interface(interfaces())
+    resolve_default_interface(collect_snapshot())
 }
 
 /// Returns a list of the network interfaces.
 ///
 /// Each `Interface` contains the data that could be collected at discovery time.
 pub fn get_interfaces() -> Vec<Interface> {
-    interfaces()
+    collect_snapshot()
 }
 
-/// Pick the interface index corresponding to the system's default route.
-/// Prefers exact IP match; falls back to subnet containment.
+/// Return a position in this snapshot. Native indices can be zero or repeated.
+/// Keep the first containing subnet unless an exact source address appears.
 #[cfg(feature = "gateway")]
-pub(crate) fn pick_default_iface_index(ifaces: &[Interface], local_ip: IpAddr) -> Option<u32> {
-    let mut subnet_candidate: Option<u32> = None;
-
-    for iface in ifaces {
+pub(crate) fn default_interface_position(ifaces: &[Interface], local_ip: IpAddr) -> Option<usize> {
+    let mut subnet_candidate = None;
+    for (pos, iface) in ifaces.iter().enumerate() {
         match local_ip {
-            IpAddr::V4(ipv4) => {
-                if iface.ipv4.iter().any(|x| x.addr() == ipv4) {
-                    return Some(iface.index);
-                }
-                if subnet_candidate.is_none() && iface.ipv4.iter().any(|x| x.contains(&ipv4)) {
-                    subnet_candidate = Some(iface.index);
+            IpAddr::V4(ip) => {
+                for net in &iface.ipv4 {
+                    if net.addr() == ip {
+                        return Some(pos);
+                    }
+                    if subnet_candidate.is_none() && net.contains(&ip) {
+                        subnet_candidate = Some(pos);
+                    }
                 }
             }
-            IpAddr::V6(ipv6) => {
-                if iface.ipv6.iter().any(|x| x.addr() == ipv6) {
-                    return Some(iface.index);
-                }
-                if subnet_candidate.is_none() && iface.ipv6.iter().any(|x| x.contains(&ipv6)) {
-                    subnet_candidate = Some(iface.index);
+            IpAddr::V6(ip) => {
+                for net in &iface.ipv6 {
+                    if net.addr() == ip {
+                        return Some(pos);
+                    }
+                    if subnet_candidate.is_none() && net.contains(&ip) {
+                        subnet_candidate = Some(pos);
+                    }
                 }
             }
         }
@@ -60,32 +63,33 @@ pub(crate) fn pick_default_iface_index(ifaces: &[Interface], local_ip: IpAddr) -
 }
 
 #[cfg(feature = "gateway")]
-pub(crate) fn resolve_default_interface(mut ifaces: Vec<Interface>) -> Result<Interface, String> {
-    use crate::net::ip::get_local_ipaddr;
+pub(crate) fn resolve_default_interface(ifaces: Vec<Interface>) -> Result<Interface, String> {
+    resolve_with_source(ifaces, || {
+        // Linux already performed the source lookup against its route snapshot.
+        if cfg!(target_os = "linux") {
+            None
+        } else {
+            crate::net::ip::get_local_ipaddr()
+        }
+    })
+}
 
+#[cfg(feature = "gateway")]
+fn resolve_with_source(
+    mut ifaces: Vec<Interface>,
+    source: impl FnOnce() -> Option<IpAddr>,
+) -> Result<Interface, String> {
     if let Some(pos) = ifaces.iter().position(|iface| iface.default) {
         return Ok(ifaces.swap_remove(pos));
     }
 
-    // Linux already performed the source lookup against its route snapshot.
-    if cfg!(target_os = "linux") {
-        return Err(String::from("Local IP address not found"));
-    }
-
-    let local_ip: IpAddr = match get_local_ipaddr() {
-        Some(local_ip) => local_ip,
-        None => return Err(String::from("Local IP address not found")),
-    };
-
-    let idx = pick_default_iface_index(&ifaces, local_ip)
+    let local_ip = source().ok_or_else(|| String::from("Local IP address not found"))?;
+    let pos = default_interface_position(&ifaces, local_ip)
         .ok_or_else(|| String::from("Default interface not found"))?;
-    ifaces
-        .into_iter()
-        .find(|iface| iface.index == idx)
-        .ok_or_else(|| String::from("Default interface not found"))
+    Ok(ifaces.swap_remove(pos))
 }
 
-pub(crate) fn interfaces() -> Vec<Interface> {
+pub(crate) fn collect_snapshot() -> Vec<Interface> {
     #[cfg(target_os = "linux")]
     {
         crate::os::linux::interface::interfaces()
@@ -119,9 +123,55 @@ pub(crate) fn interfaces() -> Vec<Interface> {
 #[cfg(all(test, feature = "gateway"))]
 mod tests {
     use crate::interface::types::InterfaceType;
-    use crate::interface::{interface::Interface, pick_default_iface_index};
+    use crate::interface::{default_interface_position, interface::Interface};
     use ipnet::{Ipv4Net, Ipv6Net};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn source_match_keeps_the_exact_row_when_indices_repeat() {
+        for index in [0, 7] {
+            let a = Interface {
+                name: "a".into(),
+                index,
+                ipv4: vec!["192.0.2.10/24".parse().unwrap()],
+                ipv6: vec!["2001:db8::10/64".parse().unwrap()],
+                ..Interface::dummy()
+            };
+            let b = Interface {
+                name: "b".into(),
+                index,
+                ipv4: vec!["192.0.2.11/24".parse().unwrap()],
+                ipv6: vec!["2001:db8::11/64".parse().unwrap()],
+                dns_servers: vec!["192.0.2.53".parse().unwrap()],
+                gateway: Some(crate::NetworkDevice::new()),
+                ..Interface::dummy()
+            };
+            for ip in ["192.0.2.11", "2001:db8::11"] {
+                for rows in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+                    let selected =
+                        super::resolve_with_source(rows, || Some(ip.parse().unwrap())).unwrap();
+                    assert_eq!(selected.name, "b", "index={index}, source={ip}");
+                    assert_eq!(selected, b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_and_unmatched_sources_have_distinct_errors() {
+        let rows = vec![Interface {
+            if_type: InterfaceType::Tunnel,
+            ..Interface::dummy()
+        }];
+        assert_eq!(
+            super::resolve_with_source(rows.clone(), || None),
+            Err("Local IP address not found".into())
+        );
+        assert_eq!(
+            super::resolve_with_source(rows, || Some("192.0.2.1".parse().unwrap())),
+            Err("Default interface not found".into())
+        );
+    }
 
     #[test]
     fn later_exact_match_wins_otherwise_first_containing_subnet_wins() {
@@ -139,15 +189,15 @@ mod tests {
                 ..Interface::dummy()
             },
         ];
-        for (ip, index) in [
-            ("192.0.2.2", 9),
-            ("2001:db8::2", 9),
-            ("192.0.2.3", 7),
-            ("2001:db8::3", 7),
+        for (ip, pos) in [
+            ("192.0.2.2", 1),
+            ("2001:db8::2", 1),
+            ("192.0.2.3", 0),
+            ("2001:db8::3", 0),
         ] {
             assert_eq!(
-                pick_default_iface_index(&rows, ip.parse().unwrap()),
-                Some(index),
+                default_interface_position(&rows, ip.parse().unwrap()),
+                Some(pos),
                 "{ip}"
             );
         }
@@ -161,7 +211,10 @@ mod tests {
             ..Interface::dummy()
         };
         let rows = vec![Interface::dummy(), marked(7), marked(9)];
-        assert_eq!(super::resolve_default_interface(rows), Ok(marked(7)));
+        assert_eq!(
+            super::resolve_with_source(rows, || panic!("unexpected source lookup")),
+            Ok(marked(7))
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -188,13 +241,13 @@ mod tests {
         // Prefers exact match
         let local = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
         assert_eq!(
-            pick_default_iface_index(&[a.clone(), b.clone()], local),
-            Some(1)
+            default_interface_position(&[a.clone(), b.clone()], local),
+            Some(0)
         );
 
         // Fallback to subnet match
         let in_subnet = IpAddr::V4(Ipv4Addr::new(10, 0, 5, 23));
-        assert_eq!(pick_default_iface_index(&[a, b], in_subnet), Some(2));
+        assert_eq!(default_interface_position(&[a, b], in_subnet), Some(1));
     }
 
     #[test]
@@ -212,13 +265,13 @@ mod tests {
         // Prefers exact match
         let local = IpAddr::V6("2001:db8::10".parse().unwrap());
         assert_eq!(
-            pick_default_iface_index(&[a.clone(), b.clone()], local),
-            Some(11)
+            default_interface_position(&[a.clone(), b.clone()], local),
+            Some(0)
         );
 
         // Fallback to subnet match
         let in_subnet = IpAddr::V6("2606:4700::abcd".parse().unwrap());
-        assert_eq!(pick_default_iface_index(&[a, b], in_subnet), Some(22));
+        assert_eq!(default_interface_position(&[a, b], in_subnet), Some(1));
     }
 
     #[test]
@@ -227,6 +280,6 @@ mod tests {
         a.index = 3;
         a.ipv4 = vec![Ipv4Net::new(Ipv4Addr::new(192, 168, 0, 5), 24).unwrap()];
         let local = IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1));
-        assert_eq!(pick_default_iface_index(&[a], local), None);
+        assert_eq!(default_interface_position(&[a], local), None);
     }
 }

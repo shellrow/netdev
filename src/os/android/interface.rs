@@ -4,6 +4,8 @@ use crate::interface::state::OperState;
 use crate::interface::types::InterfaceType;
 use crate::ipnet::{Ipv4Net, Ipv6Net};
 use crate::net::mac::MacAddr;
+#[cfg(feature = "gateway")]
+use crate::os::unix::route::{attach_gateways, mark_default};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[cfg(feature = "gateway")]
@@ -235,31 +237,20 @@ pub fn interfaces() -> Vec<Interface> {
     // Fill gateway info
     #[cfg(feature = "gateway")]
     {
-        if let Ok(mut gmap) = netlink::collect_routes() {
-            for iface in &mut ifaces {
-                if iface.index == 0 {
-                    continue;
-                }
-                if let Some(row) = gmap.remove(&iface.index) {
-                    iface.gateway = Some(NetworkDevice {
-                        mac_addr: row.mac.map(MacAddr::from_octets).unwrap_or(MacAddr::zero()),
-                        ipv4: row.gw_v4,
-                        ipv6: row.gw_v6,
-                    });
-                }
-            }
+        if let Ok(gateways) = netlink::collect_routes() {
+            attach_gateways(&mut ifaces, gateways, |row| NetworkDevice {
+                mac_addr: row.mac.map(MacAddr::from_octets).unwrap_or(MacAddr::zero()),
+                ipv4: row.gw_v4,
+                ipv6: row.gw_v6,
+            });
         }
 
-        if let Some(local_ip) = crate::net::ip::get_local_ipaddr() {
-            if let Some(idx) = crate::interface::pick_default_iface_index(&ifaces, local_ip) {
-                if let Some(iface) = ifaces.iter_mut().find(|it| it.index == idx) {
-                    iface.default = true;
-                    if iface.dns_servers.is_empty() {
-                        iface.dns_servers = get_system_dns_conf();
-                    }
-                }
-            }
-        }
+        mark_default(
+            &mut ifaces,
+            crate::net::ip::get_local_ipaddr(),
+            None,
+            get_system_dns_conf,
+        );
     }
 
     ifaces

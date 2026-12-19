@@ -6,6 +6,8 @@ pub mod dns;
 pub mod flags;
 pub mod interface;
 mod link_speed;
+#[cfg(all(feature = "gateway", not(target_os = "illumos")))]
+pub(crate) mod route;
 pub mod sockaddr;
 pub mod types;
 
