@@ -122,33 +122,56 @@ fn resolve_with_source(
 }
 
 pub(crate) fn collect_snapshot() -> Vec<Interface> {
-    #[cfg(target_os = "linux")]
-    {
-        crate::os::linux::interface::interfaces()
-    }
+    let mut ifaces = Vec::new();
+    fill_snapshot(&mut ifaces);
+    ifaces
+}
+
+fn fill_snapshot(ifaces: &mut Vec<Interface>) {
     #[cfg(target_os = "android")]
-    {
-        crate::os::android::interface::interfaces()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        crate::os::windows::interface::interfaces()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        crate::os::macos::interface::interfaces()
-    }
-    #[cfg(any(target_os = "ios", target_os = "tvos"))]
-    {
-        crate::os::ios::interface::interfaces()
-    }
+    use crate::os::android::interface as backend;
     #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-    {
-        crate::os::bsd::interface::interfaces()
-    }
+    use crate::os::bsd::interface as backend;
     #[cfg(target_os = "illumos")]
+    use crate::os::illumos::interface as backend;
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    use crate::os::ios::interface as backend;
+    #[cfg(target_os = "linux")]
+    use crate::os::linux::interface as backend;
+    #[cfg(target_os = "macos")]
+    use crate::os::macos::interface as backend;
+    #[cfg(target_os = "windows")]
+    use crate::os::windows::interface as backend;
+
+    ifaces.clear();
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
     {
-        crate::os::illumos::interface::interfaces()
+        // These backends still return their own storage.
+        *ifaces = backend::interfaces();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
+    backend::fill_interfaces(ifaces);
+}
+
+#[cfg(all(
+    test,
+    not(any(target_os = "linux", target_os = "android", target_os = "windows"))
+))]
+#[test]
+fn filling_a_snapshot_replaces_old_rows_and_reuses_sufficient_capacity() {
+    let mut rows = Vec::with_capacity(32);
+    for _ in 0..2 {
+        // A native interface name cannot contain an embedded NUL.
+        rows.push(Interface {
+            name: "old\0row".into(),
+            ..Interface::dummy()
+        });
+        let storage = (rows.as_ptr(), rows.capacity());
+        fill_snapshot(&mut rows);
+        assert!(rows.iter().all(|row| row.name != "old\0row"));
+        if rows.len() <= storage.1 {
+            assert_eq!((rows.as_ptr(), rows.capacity()), storage);
+        }
     }
 }
 

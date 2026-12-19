@@ -47,8 +47,8 @@ fn apply_default_path(
     }
 }
 
-pub fn interfaces() -> Vec<Interface> {
-    let mut ifaces: Vec<Interface> = unix_interfaces();
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
+    unix_interfaces(ifaces);
 
     let nw_path_snapshot = super::network::current_path_snapshot();
     let nw_iface_map = nw_path_snapshot
@@ -59,19 +59,19 @@ pub fn interfaces() -> Vec<Interface> {
     #[cfg(feature = "gateway")]
     {
         attach_gateways(
-            &mut ifaces,
+            ifaces,
             crate::os::darwin::route::get_gateway_map(),
             std::convert::identity,
         );
         apply_default_path(
-            &mut ifaces,
+            ifaces,
             crate::net::ip::local_ip_addr(),
             nw_path_snapshot.as_ref(),
             super::dns::get_system_dns_conf,
         );
     }
 
-    for iface in &mut ifaces {
+    for iface in ifaces.iter_mut() {
         // If interface type is Ethernet, try to get a more accurate type
         if iface.if_type == InterfaceType::Ethernet {
             let ft: InterfaceType = get_functional_type(&iface.name);
@@ -90,8 +90,6 @@ pub fn interfaces() -> Vec<Interface> {
             }
         }
     }
-
-    ifaces
 }
 
 #[cfg(all(test, feature = "gateway"))]
