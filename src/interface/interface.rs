@@ -134,7 +134,7 @@ impl Interface {
     /// Returns the interface currently selected as the system default route.
     #[cfg(feature = "gateway")]
     pub fn default() -> Result<Interface, String> {
-        super::resolve_default_interface(super::interfaces())
+        super::resolve_default_interface(super::collect_snapshot())
     }
     /// Returns an empty placeholder interface.
     pub fn dummy() -> Interface {

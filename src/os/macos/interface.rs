@@ -2,6 +2,8 @@ use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
 use crate::os::macos::sc::{get_sc_interface_map, is_fd_exhausted, read_sc_plist_interface_map};
 #[cfg(feature = "apple-wifi-extra")]
 use crate::os::macos::wifi::get_wifi_transmit_rate;
+#[cfg(feature = "gateway")]
+use crate::os::unix::route::{attach_gateways, mark_default};
 use crate::{
     interface::interface::Interface,
     os::{macos::sc::SCInterface, unix::interface::unix_interfaces},
@@ -53,25 +55,17 @@ pub fn interfaces() -> Vec<Interface> {
         if iface.if_type == InterfaceType::Wireless80211 && iface.is_up() {
             iface.transmit_speed = get_wifi_transmit_rate(&iface.name).or(iface.transmit_speed);
         }
-
-        #[cfg(feature = "gateway")]
-        {
-            if let Some(gateway) = gateway_map.get(&iface.index) {
-                iface.gateway = Some(gateway.clone());
-            }
-        }
     }
 
     #[cfg(feature = "gateway")]
     {
-        if let Some(local_ip) = crate::net::ip::get_local_ipaddr() {
-            if let Some(idx) = crate::interface::pick_default_iface_index(&ifaces, local_ip) {
-                if let Some(iface) = ifaces.iter_mut().find(|it| it.index == idx) {
-                    iface.default = true;
-                    iface.dns_servers = crate::os::unix::dns::get_system_dns_conf();
-                }
-            }
-        }
+        attach_gateways(&mut ifaces, gateway_map, std::convert::identity);
+        mark_default(
+            &mut ifaces,
+            crate::net::ip::get_local_ipaddr(),
+            None,
+            crate::os::unix::dns::get_system_dns_conf,
+        );
     }
 
     ifaces

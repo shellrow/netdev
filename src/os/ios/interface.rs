@@ -1,8 +1,12 @@
 use crate::interface::types::InterfaceType;
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
+#[cfg(feature = "gateway")]
+use crate::os::unix::route::{attach_gateways, mark_default};
 use crate::{interface::interface::Interface, os::unix::interface::unix_interfaces};
 #[cfg(feature = "gateway")]
 use crate::{net::device::NetworkDevice, net::mac::MacAddr};
+#[cfg(feature = "gateway")]
+use std::net::IpAddr;
 
 #[cfg(feature = "gateway")]
 fn merge_gateway(base: &mut NetworkDevice, supplement: &NetworkDevice) {
@@ -23,6 +27,26 @@ fn merge_gateway(base: &mut NetworkDevice, supplement: &NetworkDevice) {
     }
 }
 
+#[cfg(feature = "gateway")]
+fn apply_default_path(
+    ifaces: &mut [Interface],
+    source: Option<IpAddr>,
+    path: Option<&super::network::NWPathSnapshot>,
+    system_dns: impl FnOnce() -> Vec<IpAddr>,
+) {
+    let path = path.filter(|snapshot| snapshot.satisfied);
+    let path_index = path.and_then(|snapshot| snapshot.first_non_loopback_interface_index());
+    let Some(iface) = mark_default(ifaces, source, path_index, system_dns) else {
+        return;
+    };
+    if let Some(gateways) = path.and_then(|snapshot| snapshot.gateways.as_ref()) {
+        merge_gateway(
+            iface.gateway.get_or_insert_with(NetworkDevice::new),
+            gateways,
+        );
+    }
+}
+
 pub fn interfaces() -> Vec<Interface> {
     let mut ifaces: Vec<Interface> = unix_interfaces();
 
@@ -33,16 +57,19 @@ pub fn interfaces() -> Vec<Interface> {
         .unwrap_or_default();
 
     #[cfg(feature = "gateway")]
-    let gateway_map = crate::os::darwin::route::get_gateway_map();
-
-    #[cfg(feature = "gateway")]
-    let default_idx = crate::net::ip::get_local_ipaddr()
-        .and_then(|local_ip| crate::interface::pick_default_iface_index(&ifaces, local_ip))
-        .or_else(|| {
-            nw_path_snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.first_non_loopback_interface_index())
-        });
+    {
+        attach_gateways(
+            &mut ifaces,
+            crate::os::darwin::route::get_gateway_map(),
+            std::convert::identity,
+        );
+        apply_default_path(
+            &mut ifaces,
+            crate::net::ip::get_local_ipaddr(),
+            nw_path_snapshot.as_ref(),
+            super::dns::get_system_dns_conf,
+        );
+    }
 
     for iface in &mut ifaces {
         // If interface type is Ethernet, try to get a more accurate type
@@ -62,39 +89,64 @@ pub fn interfaces() -> Vec<Interface> {
                 iface.if_type = nw_iface.if_type;
             }
         }
-
-        #[cfg(feature = "gateway")]
-        {
-            if let Some(gateway) = gateway_map.get(&iface.index) {
-                iface.gateway = Some(gateway.clone());
-            }
-
-            if Some(iface.index) == default_idx {
-                iface.default = true;
-
-                if let Some(gateways) = nw_path_snapshot
-                    .as_ref()
-                    .filter(|snapshot| snapshot.satisfied)
-                    .and_then(|snapshot| snapshot.gateways.as_ref())
-                {
-                    merge_gateway(
-                        iface.gateway.get_or_insert_with(NetworkDevice::new),
-                        gateways,
-                    );
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "gateway")]
-    {
-        if let Some(idx) = default_idx {
-            if let Some(iface) = ifaces.iter_mut().find(|it| it.index == idx) {
-                iface.default = true;
-                iface.dns_servers = super::dns::get_system_dns_conf();
-            }
-        }
     }
 
     ifaces
+}
+
+#[cfg(all(test, feature = "gateway"))]
+mod tests {
+    use super::*;
+    use crate::os::ios::network::{NWInterface, NWPathSnapshot};
+
+    fn path() -> NWPathSnapshot {
+        let mut gateway = NetworkDevice::new();
+        gateway.ipv6.push("fe80::1".parse().unwrap());
+        NWPathSnapshot {
+            satisfied: true,
+            interfaces: vec![NWInterface {
+                index: 7,
+                bsd_name: "en0".into(),
+                if_type: InterfaceType::Ethernet,
+            }],
+            gateways: Some(gateway),
+        }
+    }
+
+    #[test]
+    fn ambiguous_path_requires_a_source_before_merging_gateways() {
+        let path = path();
+        let mut rows = [Interface::dummy(), Interface::dummy()];
+        rows[0].index = 7;
+        rows[1].index = 7;
+        rows[1].ipv4.push("192.0.2.2/24".parse().unwrap());
+        apply_default_path(&mut rows, None, Some(&path), || {
+            panic!("unexpected DNS lookup")
+        });
+        assert!(rows.iter().all(|r| !r.default && r.gateway.is_none()));
+
+        let source = "192.0.2.2".parse().unwrap();
+        let dns: IpAddr = "192.0.2.53".parse().unwrap();
+        apply_default_path(&mut rows, Some(source), Some(&path), || vec![dns]);
+        assert!(!rows[0].default && rows[0].gateway.is_none() && rows[0].dns_servers.is_empty());
+        assert!(rows[1].default);
+        assert_eq!(rows[1].gateway, path.gateways);
+        assert_eq!(rows[1].dns_servers, [dns]);
+    }
+
+    #[test]
+    fn only_satisfied_paths_supply_a_fallback_or_gateway() {
+        let mut path = path();
+        let mut rows = [Interface::dummy()];
+        rows[0].index = 7;
+        path.satisfied = false;
+        apply_default_path(&mut rows, None, Some(&path), || {
+            panic!("unexpected DNS lookup")
+        });
+        assert!(!rows[0].default && rows[0].gateway.is_none());
+        path.satisfied = true;
+        apply_default_path(&mut rows, None, Some(&path), Vec::new);
+        assert!(rows[0].default);
+        assert_eq!(rows[0].gateway, path.gateways);
+    }
 }
