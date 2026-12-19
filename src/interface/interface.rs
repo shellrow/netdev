@@ -306,6 +306,9 @@ impl Interface {
     ///
     /// On supported platforms this updates the byte counters and timestamp with a new snapshot.
     /// Unavailable statistics replace the previous snapshot with `None`.
+    /// Windows looks up the current adapter by index. Unix targets with counter support
+    /// use the interface name. Either identifier may be reused after a network change.
+    /// On Android, `android-extra` requires an initialized `ndk-context`.
     pub fn update_stats(&mut self) -> std::io::Result<()> {
         crate::stats::counters::update_interface_stats(self)
     }

@@ -372,16 +372,27 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_vendor = "apple"))]
-mod apple_stats_tests {
+#[cfg(all(
+    test,
+    any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+mod link_stats_tests {
     use super::unix_interfaces_inner;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{mem::zeroed, ptr};
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
     // The first field allows the fake freeifaddrs to recover the owned fixture.
     #[repr(C)]
     struct Fixture {
-        entries: [libc::ifaddrs; 3],
-        addresses: [libc::sockaddr_storage; 3],
+        entries: [libc::ifaddrs; 4],
+        addresses: [libc::sockaddr_storage; 4],
         data: libc::if_data,
     }
 
@@ -392,9 +403,9 @@ mod apple_stats_tests {
         fixture.data.ifi_ibytes = 123;
         fixture.data.ifi_obytes = 0;
         let families = if link_first {
-            [libc::AF_LINK, libc::AF_INET, libc::AF_INET6]
+            [libc::AF_LINK, libc::AF_INET, libc::AF_INET, libc::AF_INET6]
         } else {
-            [libc::AF_INET, libc::AF_INET6, libc::AF_LINK]
+            [libc::AF_INET, libc::AF_INET, libc::AF_INET6, libc::AF_LINK]
         };
         for (i, family) in families.into_iter().enumerate() {
             fixture.addresses[i].ss_family = family as _;
@@ -403,7 +414,13 @@ mod apple_stats_tests {
                 libc::AF_INET => size_of::<libc::sockaddr_in>(),
                 _ => size_of::<libc::sockaddr_in6>(),
             } as _;
-            fixture.entries[i].ifa_name = c"netdev-test".as_ptr().cast_mut();
+            // Interleave a second interface whose link data is unavailable.
+            let name = if i == 1 {
+                c"netdev-other"
+            } else {
+                c"netdev-test"
+            };
+            fixture.entries[i].ifa_name = name.as_ptr().cast_mut();
             fixture.entries[i].ifa_addr = ptr::from_mut(&mut fixture.addresses[i]).cast();
             if family == libc::AF_LINK {
                 fixture.entries[i].ifa_data = ptr::from_mut(&mut fixture.data).cast();
@@ -425,14 +442,24 @@ mod apple_stats_tests {
     }
 
     unsafe extern "C" fn free_list(addrs: *mut libc::ifaddrs) {
+        RELEASES.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: make_list transferred the box via its first field.
         drop(unsafe { Box::from_raw(addrs.cast::<Fixture>()) });
     }
 
     #[test]
     fn enumeration_preserves_link_stats_in_both_address_orders() {
         for get_list in [link_first, link_last] {
+            let before = RELEASES.load(Ordering::Relaxed);
             let ifaces = unix_interfaces_inner(get_list, free_list);
-            assert_eq!(ifaces.len(), 1);
+            assert_eq!(RELEASES.load(Ordering::Relaxed), before + 1);
+            assert_eq!(ifaces.len(), 2);
+            assert_eq!(ifaces[0].name, "netdev-test");
+            assert_eq!(ifaces[0].ipv4.len(), 1);
+            assert_eq!(ifaces[0].ipv6.len(), 1);
+            assert_eq!(ifaces[1].name, "netdev-other");
+            assert!(ifaces[1].stats.is_none());
+            assert!(ifaces[1].mtu.is_none());
             assert_eq!(ifaces[0].if_type, crate::prelude::InterfaceType::Ethernet);
             assert_eq!(ifaces[0].mtu, Some(1500));
             let stats = ifaces[0].stats.as_ref().unwrap();
