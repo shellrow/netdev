@@ -65,7 +65,7 @@ fn type_is_ambiguous(if_type: InterfaceType) -> bool {
     )
 }
 
-#[cfg(feature = "android-extra")]
+#[cfg(feature = "android-jni")]
 fn finalize_interface(iface: &mut Interface, extras: Option<&super::api::InterfaceExtras>) {
     if let Some(sysfs_type) = super::sysfs::get_interface_type(&iface.name) {
         if iface.if_type.should_replace_with(sysfs_type) {
@@ -123,7 +123,7 @@ fn finalize_interface(iface: &mut Interface, extras: Option<&super::api::Interfa
     }
 }
 
-#[cfg(not(feature = "android-extra"))]
+#[cfg(not(feature = "android-jni"))]
 fn finalize_interface(iface: &mut Interface) {
     if let Some(sysfs_type) = super::sysfs::get_interface_type(&iface.name) {
         if iface.if_type.should_replace_with(sysfs_type) {
@@ -217,7 +217,7 @@ pub fn interfaces() -> Vec<Interface> {
         }
     }
 
-    #[cfg(feature = "android-extra")]
+    #[cfg(feature = "android-jni")]
     {
         let interface_names: Vec<String> = ifaces.iter().map(|iface| iface.name.clone()).collect();
         let extras = super::api::collect_interface_extras(&interface_names);
@@ -227,7 +227,7 @@ pub fn interfaces() -> Vec<Interface> {
         }
     }
 
-    #[cfg(not(feature = "android-extra"))]
+    #[cfg(not(feature = "android-jni"))]
     {
         for iface in &mut ifaces {
             finalize_interface(iface);

@@ -1,6 +1,6 @@
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
 use crate::os::macos::sc::{get_sc_interface_map, is_fd_exhausted, read_sc_plist_interface_map};
-#[cfg(feature = "apple-wifi-extra")]
+#[cfg(feature = "macos-wifi-tx-rate")]
 use crate::os::macos::wifi::get_wifi_transmit_rate;
 #[cfg(feature = "gateway")]
 use crate::os::unix::route::{attach_gateways, mark_default};
@@ -51,7 +51,7 @@ pub fn interfaces() -> Vec<Interface> {
             iface.dhcp_v6_enabled = sc_inface.dhcp_v6_enabled;
         }
 
-        #[cfg(feature = "apple-wifi-extra")]
+        #[cfg(feature = "macos-wifi-tx-rate")]
         if iface.if_type == InterfaceType::Wireless80211 && iface.is_up() {
             iface.transmit_speed = get_wifi_transmit_rate(&iface.name).or(iface.transmit_speed);
         }

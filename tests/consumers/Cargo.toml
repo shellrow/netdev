@@ -11,6 +11,14 @@ publish = false
 netdev = { path = "../..", default-features = false, features = ["gateway"] }
 minimal-consumer = { path = "minimal" }
 
+[features]
+mixed-platform-features = [
+    "minimal-consumer/legacy-platform-features",
+    "netdev/android-jni",
+    "netdev/macos-sc-bindings",
+    "netdev/macos-wifi-tx-rate",
+]
+
 [[test]]
 name = "unification"
 path = "unification.rs"

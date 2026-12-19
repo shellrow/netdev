@@ -55,17 +55,22 @@ block2 = "0.6"
 serde_json = "1.0"
 
 [features]
-default = ["gateway", "apple-system-configuration-extra", "android-extra"]
+default = ["gateway", "macos-sc-bindings", "android-jni"]
 serde = ["dep:serde", "mac-addr/serde", "ipnet/serde"]
 gateway = []
-android-extra = ["dep:jni", "dep:ndk-context"]
-apple-wifi-extra = ["dep:objc2", "dep:objc2-core-wlan", "dep:objc2-foundation"]
-apple-system-configuration-extra = [
+android-jni = ["dep:jni", "dep:ndk-context"]
+macos-wifi-tx-rate = ["dep:objc2", "dep:objc2-core-wlan", "dep:objc2-foundation"]
+macos-sc-bindings = [
     "objc2-system-configuration/SCPreferences",
     "objc2-system-configuration/SCDynamicStore",
     "objc2-system-configuration/SCDynamicStoreKey",
     "objc2-system-configuration/SCSchemaDefinitions",
 ]
+
+# Deprecated aliases retained throughout 1.x.
+android-extra = ["android-jni"]
+apple-wifi-extra = ["macos-wifi-tx-rate"]
+apple-system-configuration-extra = ["macos-sc-bindings"]
 
 [[example]]
 name = "list_interfaces"

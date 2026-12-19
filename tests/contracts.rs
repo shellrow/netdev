@@ -5,6 +5,14 @@ use netdev::prelude::*;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
+// A legacy request must activate the same cfg as the preferred spelling.
+#[cfg(feature = "android-extra")]
+const _: () = assert!(cfg!(feature = "android-jni"));
+#[cfg(feature = "apple-wifi-extra")]
+const _: () = assert!(cfg!(feature = "macos-wifi-tx-rate"));
+#[cfg(feature = "apple-system-configuration-extra")]
+const _: () = assert!(cfg!(feature = "macos-sc-bindings"));
+
 // Use function pointers so that these checks never depend on the host's routes.
 const _: fn() -> Vec<Interface> = netdev::get_interfaces;
 const _: fn() -> Vec<netdev::Interface> = netdev::interface::get_interfaces;
@@ -120,7 +128,7 @@ fn snapshots_support_update_syntax_and_borrowed_access() {
     assert_eq!(rows[0].oper_state(), OperState::Unknown);
 }
 
-#[cfg(not(all(target_os = "android", feature = "android-extra")))]
+#[cfg(not(all(target_os = "android", feature = "android-jni")))]
 #[test]
 fn update_clears_unavailable_statistics() {
     let mut row = Interface {
