@@ -1,5 +1,5 @@
 pub mod interface;
 pub mod sc;
 
-#[cfg(feature = "apple-wifi-extra")]
+#[cfg(feature = "macos-wifi-tx-rate")]
 mod wifi;

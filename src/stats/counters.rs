@@ -73,7 +73,7 @@ pub(crate) fn get_stats_from_name(name: &str) -> Option<InterfaceStats> {
 
 #[cfg(target_os = "android")]
 pub(crate) fn get_stats_from_name(name: &str) -> Option<InterfaceStats> {
-    #[cfg(feature = "android-extra")]
+    #[cfg(feature = "android-jni")]
     if let Some(stats) = crate::os::android::api::get_interface_stats(name) {
         return Some(stats);
     }

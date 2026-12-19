@@ -39,6 +39,14 @@ jobs:
           cargo check --manifest-path tests/consumers/Cargo.toml -p minimal-consumer
           cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer
 
+      - name: Test macOS feature aliases
+        if: runner.os == 'macOS'
+        run: |
+          for features in macos-sc-bindings apple-system-configuration-extra macos-wifi-tx-rate apple-wifi-extra; do
+            cargo test --no-default-features --features "$features" --test contracts
+          done
+          cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer --features mixed-platform-features
+
       - name: Check public documentation
         if: runner.os == 'Linux'
         env:
@@ -65,4 +73,13 @@ jobs:
           rustup target add "${targets[@]}"
           for target in "${targets[@]}"; do
             cargo check --target "$target" --all-features --tests
+          done
+      - name: Check Android feature aliases
+        run: |
+          for target in armv7-linux-androideabi aarch64-linux-android; do
+            cargo check --target "$target" --no-default-features --tests
+            for features in android-jni android-extra; do
+              cargo check --target "$target" --no-default-features --features "$features" --tests
+            done
+            cargo check --target "$target" --manifest-path tests/consumers/Cargo.toml -p gateway-consumer --features mixed-platform-features --tests
           done

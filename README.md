@@ -45,13 +45,16 @@ netdev = "0.48"
 
 ## Cargo features
 
-| Feature | Default | Effect |
-| --- | --- | --- |
-| `gateway` | Yes | Adds default-interface and gateway lookups, gateway addresses, and DNS servers. |
-| `android-extra` | Yes | Uses Android APIs through JNI for additional traffic, DNS, DHCP, and Wi-Fi metadata. |
-| `apple-system-configuration-extra` | Yes | Enables additional macOS SystemConfiguration bindings. Interface metadata collection also works with this feature disabled. |
-| `apple-wifi-extra` | No | Reads macOS Wi-Fi transmit speed through CoreWLAN. This can perform synchronous IPC during enumeration. |
-| `serde` | No | Enables serialization and deserialization of interface data. | 
+| Feature | Default | Effect | Deprecated alias |
+| --- | --- | --- | --- |
+| `gateway` | Yes | Default-interface and gateway lookups, gateway addresses, and DNS servers. | — |
+| `android-jni` | Yes | Android traffic, DHCP, and Wi-Fi metadata, plus DNS with `gateway`. | `android-extra` |
+| `macos-sc-bindings` | Yes | Additional SystemConfiguration bindings. Basic discovery works without them. | `apple-system-configuration-extra` |
+| `macos-wifi-tx-rate` | No | Wi-Fi transmit rate via CoreWLAN. May perform synchronous IPC. | `apple-wifi-extra` |
+| `serde` | No | Serialization and deserialization of interface data. | — |
+
+For netdev 0.48, use the original names in the alias column for platform features.
+These names remain supported throughout 1.x.
 
 For more details, see [examples][examples-url] or [doc][doc-url]. 
 
@@ -62,7 +65,7 @@ Interface discovery and default-route lookups are synchronous.
 - **Linux** uses routing information to avoid more-specific routes. A split VPN
   can affect the fallback probe.
 - **Windows** may send ARP requests when `gateway` is enabled.
-- **Android** apps using `android-extra` must initialize `ndk-context` before the
+- **Android** apps using `android-jni` must initialize `ndk-context` before the
   first interface or counter lookup. Without it, `panic = "abort"` terminates the process.
   Some metadata requires `ACCESS_NETWORK_STATE` or `ACCESS_WIFI_STATE`.
   Standalone binaries can disable default features and enable `gateway` as needed.

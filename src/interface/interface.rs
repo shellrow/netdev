@@ -76,12 +76,13 @@ pub struct Interface {
     /// expose link speed.
     ///
     /// On macOS, collecting Wi-Fi transmit speed through CoreWLAN requires the
-    /// `apple-wifi-extra` feature, which is disabled by default.
+    /// `macos-wifi-tx-rate` feature, which is disabled by default and may perform
+    /// synchronous IPC during discovery.
     pub transmit_speed: Option<u64>,
     /// Reported receive link speed in bits per second.
     ///
     /// Availability is platform- and driver-dependent. On macOS, CoreWLAN supplies
-    /// only transmit speed, so enabling `apple-wifi-extra` does not add receive speed.
+    /// only transmit speed, so enabling `macos-wifi-tx-rate` does not add receive speed.
     pub receive_speed: Option<u64>,
     /// Whether this interface was configured to auto-negotiate the link speed.
     ///
@@ -308,7 +309,7 @@ impl Interface {
     /// Unavailable statistics replace the previous snapshot with `None`.
     /// Windows looks up the current adapter by index. Unix targets with counter support
     /// use the interface name. Either identifier may be reused after a network change.
-    /// On Android, `android-extra` requires an initialized `ndk-context`.
+    /// On Android, `android-jni` requires an initialized `ndk-context`.
     pub fn update_stats(&mut self) -> std::io::Result<()> {
         crate::stats::counters::update_interface_stats(self)
     }

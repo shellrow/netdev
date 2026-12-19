@@ -3,7 +3,10 @@
 //! [`get_interfaces`] returns a snapshot. Metadata availability depends on the OS and driver.
 //! Discovery is synchronous and may perform file, socket, and system service calls.
 //! On iOS and tvOS it can wait up to 800 ms for a network path update.
-//! On macOS, `apple-wifi-extra` enables synchronous CoreWLAN queries.
+//! On macOS, `macos-wifi-tx-rate` enables Wi-Fi transmit rate queries that may
+//! perform synchronous IPC through CoreWLAN. The default `macos-sc-bindings`
+//! feature enables additional SystemConfiguration bindings. Basic discovery
+//! remains available with this feature disabled.
 //!
 //! ```
 //! for interface in netdev::get_interfaces() {
@@ -21,7 +24,7 @@
 )]
 //!
 //! On Android, initialize `ndk-context` before discovery or statistics refresh with
-//! the default `android-extra` feature. A missing context can abort the process
+//! the default `android-jni` feature. A missing context can abort the process
 //! when built with `panic = "abort"`.
 //! Standalone binaries can disable default features and enable `gateway` separately.
 
