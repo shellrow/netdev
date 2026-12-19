@@ -1,7 +1,7 @@
 // This example shows how to retrieve the global IP addresses of the default network interface.
 
 fn main() {
-    match netdev::get_default_interface() {
+    match netdev::default_interface() {
         Ok(interface) => {
             if interface.has_global_ipv4() {
                 let global_addrs = interface.global_ipv4_addrs();

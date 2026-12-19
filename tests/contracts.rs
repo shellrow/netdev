@@ -26,6 +26,26 @@ const _: fn(&str) -> OperState = netdev::interface::state::operstate;
 #[cfg(feature = "gateway")]
 mod gateway {
     use super::*;
+    use netdev::DefaultRouteError;
+
+    const _: fn() -> Result<Interface, DefaultRouteError> = netdev::default_interface;
+    const _: fn() -> Result<Interface, netdev::route::DefaultRouteError> =
+        netdev::interface::default_interface;
+    const _: fn() -> Result<NetworkDevice, DefaultRouteError> = netdev::default_gateway;
+    const _: fn() -> Result<NetworkDevice, DefaultRouteError> = netdev::route::default_gateway;
+    const _: fn() -> Option<IpAddr> = netdev::net::ip::local_ip_addr;
+
+    #[test]
+    fn route_errors_can_cross_thread_boundaries() {
+        fn check<T: std::error::Error + Send + Sync + 'static>() {}
+        check::<DefaultRouteError>();
+    }
+}
+
+#[cfg(feature = "gateway")]
+#[allow(deprecated)]
+mod legacy_gateway {
+    use super::*;
 
     const _: fn() -> Result<Interface, String> = netdev::get_default_interface;
     const _: fn() -> Result<Interface, String> = netdev::interface::get_default_interface;

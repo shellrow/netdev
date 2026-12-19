@@ -125,7 +125,7 @@ pub fn interfaces() -> Vec<Interface> {
                     iface.gateway = Some(gateway);
                 }
             }
-            crate::net::ip::get_local_ipaddr()
+            crate::net::ip::local_ip_addr()
         }
     };
 

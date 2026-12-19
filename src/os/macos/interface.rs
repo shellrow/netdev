@@ -62,7 +62,7 @@ pub fn interfaces() -> Vec<Interface> {
         attach_gateways(&mut ifaces, gateway_map, std::convert::identity);
         mark_default(
             &mut ifaces,
-            crate::net::ip::get_local_ipaddr(),
+            crate::net::ip::local_ip_addr(),
             None,
             crate::os::unix::dns::get_system_dns_conf,
         );

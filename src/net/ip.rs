@@ -21,19 +21,28 @@ pub(crate) fn source_address_for(destination: IpAddr) -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
-/// Returns the local IP address selected for outbound traffic.
+/// Returns the source address selected for a fixed UDP probe.
 ///
-/// This function opens a UDP socket and lets the operating system choose the source address
-/// that would be used to reach a non-routable destination. No application data is sent.
+/// The OS selects a source address for `10.254.254.254`, falling back to
+/// `fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`. No application data is sent.
 ///
-/// The returned address is useful for identifying the interface currently preferred for the
-/// default route. More-specific routes to the probe destinations (10.254.254.254 or
-/// fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff) can select a different interface.
+/// A more-specific route to a probe destination can select a different
+/// interface from [`crate::default_interface`], especially on Linux.
 ///
-/// Returns `None` when socket creation, address selection, or local address inspection fails.
+/// Returns `None` if neither probe yields a source address.
 #[cfg(feature = "gateway")]
-pub fn get_local_ipaddr() -> Option<IpAddr> {
+pub fn local_ip_addr() -> Option<IpAddr> {
     source_address_for(IPV4_PROBE).or_else(|| source_address_for(IPV6_PROBE))
+}
+
+/// Returns the source address selected by [`local_ip_addr`].
+#[cfg(feature = "gateway")]
+#[deprecated(
+    since = "1.0.0",
+    note = "Use `netdev::net::ip::local_ip_addr()` for the source address selected by the fixed probe."
+)]
+pub fn get_local_ipaddr() -> Option<IpAddr> {
+    local_ip_addr()
 }
 
 /// Returns [`true`] if the address appears to be globally routable.

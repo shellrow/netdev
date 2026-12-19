@@ -16,11 +16,11 @@
 //!
 #![cfg_attr(
     feature = "gateway",
-    doc = "[`get_default_interface`] and [`get_default_gateway`] are available with the `gateway` feature (default)."
+    doc = "[`default_interface`] and [`default_gateway`] return [`DefaultRouteError`] on failure. Both require the `gateway` feature (enabled by default)."
 )]
 #![cfg_attr(
     not(feature = "gateway"),
-    doc = "`get_default_interface` and `get_default_gateway` are available with the `gateway` feature (default)."
+    doc = "`default_interface` and `default_gateway` require the `gateway` feature (enabled by default)."
 )]
 //!
 //! On Android, initialize `ndk-context` before discovery or statistics refresh with
@@ -44,6 +44,13 @@ pub use net::device::NetworkDevice;
 pub use net::mac::MacAddr;
 
 #[cfg(feature = "gateway")]
+pub use interface::default_interface;
+#[cfg(feature = "gateway")]
+pub use route::{DefaultRouteError, default_gateway};
+
+#[cfg(feature = "gateway")]
+#[allow(deprecated)]
 pub use interface::get_default_interface;
 #[cfg(feature = "gateway")]
+#[allow(deprecated)]
 pub use route::get_default_gateway;

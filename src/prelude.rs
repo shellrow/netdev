@@ -9,6 +9,8 @@ pub use crate::stats::counters::InterfaceStats;
 pub use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 
 #[cfg(feature = "gateway")]
+#[allow(deprecated)]
 pub use crate::interface::get_default_interface;
 #[cfg(feature = "gateway")]
+#[allow(deprecated)]
 pub use crate::route::get_default_gateway;
