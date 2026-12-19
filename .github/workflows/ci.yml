@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v1]
   workflow_dispatch:
 
 permissions:
@@ -25,11 +25,19 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
 
-      - name: Test default Apple features
-        if: runner.os == 'macOS'
-        run: cargo test
+      - run: cargo test
       - run: cargo test --all-features
       - run: cargo test --no-default-features
+
+      - name: Test isolated features and downstream feature unification
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --no-default-features --features serde
+          cargo test --no-default-features --features gateway
+          cargo test --no-default-features --features gateway,serde
+          cargo fmt --manifest-path tests/consumers/Cargo.toml --all --check
+          cargo check --manifest-path tests/consumers/Cargo.toml -p minimal-consumer
+          cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer
 
       - name: Check public documentation
         if: runner.os == 'Linux'
@@ -43,8 +51,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-tvos
-          cargo check --target aarch64-apple-ios --all-features
-          cargo check --target aarch64-apple-tvos --all-features
+          cargo check --target aarch64-apple-ios --all-features --tests
+          cargo check --target aarch64-apple-tvos --all-features --tests
 
   cross:
     name: Cross-target checks
@@ -56,5 +64,5 @@ jobs:
           targets=(x86_64-unknown-linux-musl i686-unknown-linux-musl armv7-linux-androideabi aarch64-linux-android x86_64-unknown-freebsd x86_64-unknown-netbsd)
           rustup target add "${targets[@]}"
           for target in "${targets[@]}"; do
-            cargo check --target "$target" --all-features
+            cargo check --target "$target" --all-features --tests
           done

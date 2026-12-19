@@ -124,6 +124,56 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     #[test]
+    fn later_exact_match_wins_otherwise_first_containing_subnet_wins() {
+        let rows = [
+            Interface {
+                index: 7,
+                ipv4: vec!["192.0.2.1/24".parse().unwrap()],
+                ipv6: vec!["2001:db8::1/48".parse().unwrap()],
+                ..Interface::dummy()
+            },
+            Interface {
+                index: 9,
+                ipv4: vec!["192.0.2.2/28".parse().unwrap()],
+                ipv6: vec!["2001:db8::2/64".parse().unwrap()],
+                ..Interface::dummy()
+            },
+        ];
+        for (ip, index) in [
+            ("192.0.2.2", 9),
+            ("2001:db8::2", 9),
+            ("192.0.2.3", 7),
+            ("2001:db8::3", 7),
+        ] {
+            assert_eq!(
+                pick_default_iface_index(&rows, ip.parse().unwrap()),
+                Some(index),
+                "{ip}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_marked_interface_wins_even_without_gateway_metadata() {
+        let marked = |index| Interface {
+            index,
+            default: true,
+            ..Interface::dummy()
+        };
+        let rows = vec![Interface::dummy(), marked(7), marked(9)];
+        assert_eq!(super::resolve_default_interface(rows), Ok(marked(7)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unmarked_linux_snapshot_preserves_the_lookup_error() {
+        assert_eq!(
+            super::resolve_default_interface(vec![Interface::dummy()]),
+            Err("Local IP address not found".into())
+        );
+    }
+
+    #[test]
     fn exact_match_and_fallback_v4() {
         let mut a = Interface::dummy();
         a.index = 1;

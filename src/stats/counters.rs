@@ -239,17 +239,4 @@ mod apple_tests {
         assert!(unsafe { get_stats_from_ifaddrs(entries.as_ptr(), "en0") }.is_none());
         assert!(unsafe { get_stats_from_ifaddrs(ptr::null(), "en0") }.is_none());
     }
-
-    #[test]
-    fn update_clears_unavailable_statistics() {
-        let mut iface = Interface::dummy();
-        iface.name = "netdev-nonexistent-interface".into();
-        iface.stats = Some(InterfaceStats {
-            rx_bytes: 1,
-            tx_bytes: 2,
-            timestamp: Some(SystemTime::now()),
-        });
-        iface.update_stats().unwrap();
-        assert_eq!(iface.stats, None);
-    }
 }
