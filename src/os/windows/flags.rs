@@ -1,5 +1,5 @@
 use crate::interface::interface::Interface;
-use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2, MIB_IF_ROW2_0};
+use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
 use windows_sys::Win32::Networking::WinSock as ws;
 
 pub const IFF_UP: u32 = ws::IFF_UP;
@@ -29,19 +29,16 @@ pub fn is_running(interface: &Interface) -> bool {
     interface.is_up()
 }
 
-/// Check if a network interface has a connector present, indicating it is a physical interface.
+/// Returns whether the adapter reports a physical connector.
+/// Returns `false` if Windows cannot retrieve the adapter entry.
 pub fn is_connector_present(if_index: u32) -> bool {
-    // Initialize MIB_IF_ROW2
-    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
-    row.InterfaceIndex = if_index;
-    // Retrieve interface information using GetIfEntry2
-    unsafe {
-        if GetIfEntry2(&mut row) != 0 {
-            eprintln!("Failed to get interface entry for index: {}", if_index);
-            return false;
-        }
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: if_index,
+        ..Default::default()
+    };
+    // SAFETY: The initialized row is writable and remains live throughout the call.
+    if unsafe { GetIfEntry2(&mut row) } != 0 {
+        return false;
     }
-    // Check if the connector is present
-    let oper_status_flags: MIB_IF_ROW2_0 = row.InterfaceAndOperStatusFlags;
-    oper_status_flags._bitfield & IFF_CONNECTOR_PRESENT != 0
+    row.InterfaceAndOperStatusFlags._bitfield & IFF_CONNECTOR_PRESENT != 0
 }

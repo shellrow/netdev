@@ -1,6 +1,9 @@
 //! Cross-platform library for enumerating network interfaces and their addresses, link properties, and traffic counters.
 //!
 //! [`get_interfaces`] returns a snapshot. Metadata availability depends on the OS and driver.
+//! Discovery is synchronous and may perform file, socket, and system service calls.
+//! On iOS and tvOS it can wait up to 800 ms for a network path update.
+//! On macOS, `apple-wifi-extra` enables synchronous CoreWLAN queries.
 //!
 //! ```
 //! for interface in netdev::get_interfaces() {
@@ -17,7 +20,9 @@
     doc = "`get_default_interface` and `get_default_gateway` are available with the `gateway` feature (default)."
 )]
 //!
-//! On Android, the default `android-extra` feature requires an initialized `ndk-context`.
+//! On Android, initialize `ndk-context` before discovery or statistics refresh with
+//! the default `android-extra` feature. A missing context can abort the process
+//! when built with `panic = "abort"`.
 //! Standalone binaries can disable default features and enable `gateway` separately.
 
 pub mod interface;

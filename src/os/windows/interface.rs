@@ -230,42 +230,64 @@ pub(super) struct Adapters(Vec<MaybeUninit<IP_ADAPTER_ADDRESSES_LH>>);
 
 impl Adapters {
     pub(super) fn read(flags: u32) -> Option<Self> {
-        // Keep the allocation aligned for the adapter structures and their linked data.
-        let element_size = std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>();
-        let mut mem = vec![
-            MaybeUninit::<IP_ADAPTER_ADDRESSES_LH>::uninit();
-            15000usize.div_ceil(element_size)
-        ];
-        let mut retries = 3;
-        loop {
-            let mut dwsize = (mem.len() * element_size) as u32;
-            let ret_val = unsafe {
+        let buffer = Self::read_buffer(|buffer, size| {
+            // SAFETY: The slice provides aligned, writable storage of the advertised size.
+            // Windows owns no pointers into it after this synchronous call returns.
+            unsafe {
                 GetAdaptersAddresses(
                     AF_UNSPEC as u32,
                     flags,
                     std::ptr::null_mut(),
-                    mem.as_mut_ptr().cast(),
-                    &mut dwsize,
+                    buffer.as_mut_ptr().cast(),
+                    size,
                 )
-            };
-            match ret_val {
-                NO_ERROR => return Some(Self(mem)),
-                ERROR_BUFFER_OVERFLOW if retries > 0 => {
-                    mem.resize_with(
-                        (dwsize as usize).div_ceil(element_size),
-                        MaybeUninit::uninit,
-                    );
-                    retries -= 1;
-                }
+            }
+        })?;
+        // Only the native success path supplies an initialized linked list.
+        Some(Self(buffer))
+    }
+
+    fn read_buffer(
+        mut read: impl FnMut(&mut [MaybeUninit<IP_ADAPTER_ADDRESSES_LH>], &mut u32) -> u32,
+    ) -> Option<Vec<MaybeUninit<IP_ADAPTER_ADDRESSES_LH>>> {
+        let element_size = size_of::<IP_ADAPTER_ADDRESSES_LH>() as u32;
+        let mut size = 15_000u32;
+        let mut buffer = Vec::new();
+        // The initial call may be followed by at most three retries.
+        for _ in 0..=3 {
+            // Round to whole aligned records before allocating. The byte count
+            // passed to GetAdaptersAddresses must still fit in a ULONG.
+            size = size.checked_next_multiple_of(element_size)?;
+            let elements = (size / element_size) as usize;
+            buffer
+                .try_reserve(elements.saturating_sub(buffer.len()))
+                .ok()?;
+            buffer.resize_with(elements, MaybeUninit::uninit);
+            match read(&mut buffer, &mut size) {
+                NO_ERROR if size >= element_size => return Some(buffer),
+                ERROR_BUFFER_OVERFLOW if size != 0 => continue,
                 _ => return None,
             }
         }
+        None
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &IP_ADAPTER_ADDRESSES_LH> {
-        // The API links records within this allocation, which lives for the iterator's borrow.
-        let first = unsafe { self.0.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>().as_ref() };
+        // SAFETY: Successful acquisition initializes the first record and every non-null
+        // Next pointer in this buffer. The iterator cannot outlive the allocation.
+        let first = self
+            .0
+            .first()
+            .map(|entry| unsafe { entry.assume_init_ref() });
         std::iter::successors(first, |adapter| unsafe { adapter.Next.as_ref() })
+    }
+}
+
+fn adapter_index(adapter: &IP_ADAPTER_ADDRESSES_LH) -> u32 {
+    // SAFETY: The adapter header contains the length and IPv4 interface index.
+    match unsafe { adapter.Anonymous1.Anonymous.IfIndex } {
+        0 => adapter.Ipv6IfIndex,
+        index => index,
     }
 }
 
@@ -283,16 +305,7 @@ pub fn interfaces() -> Vec<Interface> {
         .iter()
         .filter_map(|cur| {
             let if_type = InterfaceType::try_from(cur.IfType).ok()?;
-            // Index
-            let index = {
-                let anon1 = cur.Anonymous1;
-                let anon = unsafe { &anon1.Anonymous };
-                if anon.IfIndex == 0 {
-                    cur.Ipv6IfIndex
-                } else {
-                    anon.IfIndex
-                }
-            };
+            let index = adapter_index(cur);
             // Flags and Status
             let mut flags: u32 = 0;
             if cur.OperStatus == NET_IF_OPER_STATUS_UP {
@@ -439,6 +452,88 @@ pub fn interfaces() -> Vec<Interface> {
             Some(interface)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    #[test]
+    fn retries_with_aligned_storage_and_stops_after_three_retries() {
+        let mut calls = 0;
+        let result = Adapters::read_buffer(|buffer, size| {
+            calls += 1;
+            assert!(buffer.as_ptr().is_aligned());
+            assert_eq!(*size as usize, std::mem::size_of_val(buffer));
+            if calls == 1 {
+                *size = 32_001;
+                ERROR_BUFFER_OVERFLOW
+            } else {
+                assert!(*size >= 32_001);
+                buffer[0].write(IP_ADAPTER_ADDRESSES_LH::default());
+                NO_ERROR
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(Adapters(result.unwrap()).iter().count(), 1);
+
+        calls = 0;
+        assert!(
+            Adapters::read_buffer(|_, _| {
+                calls += 1;
+                ERROR_BUFFER_OVERFLOW
+            })
+            .is_none()
+        );
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn empty_and_failed_reads_produce_no_adapters() {
+        assert!(Adapters(Vec::new()).iter().next().is_none());
+        assert!(
+            Adapters::read_buffer(|_, _| windows_sys::Win32::Foundation::ERROR_NO_DATA).is_none()
+        );
+        for (status, reported_size) in [
+            (NO_ERROR, 0),
+            (ERROR_BUFFER_OVERFLOW, 0),
+            (ERROR_BUFFER_OVERFLOW, u32::MAX),
+        ] {
+            let mut calls = 0;
+            assert!(
+                Adapters::read_buffer(|_, size| {
+                    calls += 1;
+                    *size = reported_size;
+                    status
+                })
+                .is_none()
+            );
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn ipv6_only_adapter_uses_its_ipv6_index() {
+        let mut adapter = IP_ADAPTER_ADDRESSES_LH {
+            Ipv6IfIndex: 7,
+            ..Default::default()
+        };
+        assert_eq!(adapter_index(&adapter), 7);
+        adapter.Anonymous1.Anonymous.IfIndex = 9;
+        assert_eq!(adapter_index(&adapter), 9);
+    }
+
+    #[test]
+    fn rejects_missing_and_truncated_socket_addresses() {
+        let mut address = SOCKET_ADDRESS::default();
+        // SAFETY: Null pointers are rejected before any read.
+        assert!(unsafe { parse_socket_address(&address) }.is_none());
+        let mut family = AF_INET6;
+        address.lpSockaddr = std::ptr::from_mut(&mut family).cast();
+        address.iSockaddrLength = std::mem::size_of_val(&family) as i32;
+        // SAFETY: The only advertised bytes are the initialized address family.
+        assert!(unsafe { parse_socket_address(&address) }.is_none());
+    }
 }
 
 #[cfg(all(test, feature = "gateway"))]

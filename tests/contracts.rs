@@ -230,3 +230,36 @@ fn snapshots_read_and_write_the_0_48_json_shape() {
         expected
     );
 }
+
+// These types and import paths are part of the target-specific public API.
+mod flags {
+    use netdev::Interface;
+    use netdev::interface::flags;
+
+    #[cfg(unix)]
+    type Flag = libc::c_int;
+    #[cfg(windows)]
+    type Flag = u32;
+
+    const _: Flag = flags::IFF_UP;
+    const _: Flag = flags::IFF_BROADCAST;
+    const _: Flag = flags::IFF_LOOPBACK;
+    const _: Flag = flags::IFF_POINTOPOINT;
+    const _: Flag = flags::IFF_MULTICAST;
+    const _: fn(&Interface) -> bool = flags::is_running;
+    const _: fn(&Interface) -> bool = flags::is_physical_interface;
+
+    #[cfg(unix)]
+    const _: Flag = flags::IFF_RUNNING;
+    #[cfg(target_os = "linux")]
+    const _: Flag = flags::IFF_LOWER_UP;
+    #[cfg(windows)]
+    const _: fn(u32) -> bool = flags::is_connector_present;
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    const _: fn(&str) -> std::io::Result<u32> = flags::get_interface_flags;
+}

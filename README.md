@@ -22,7 +22,7 @@ and retrieving commonly used metadata across platforms.
   - MAC address
   - IPv4 / IPv6 addresses and prefixes
   - MTU, flags, operational state, etc...
-- Native traffic statistics (RX/TX bytes) for each interface
+- Native traffic statistics (RX/TX bytes) when available
 - Designed for **cross-platform**
 
 See the [Interface][doc-interface-url] struct documentation for more details.
@@ -33,7 +33,8 @@ See the [Interface][doc-interface-url] struct documentation for more details.
 - Windows
 - Android
 - iOS and tvOS
-- BSDs
+- FreeBSD, NetBSD, and OpenBSD
+- illumos
 
 ## Usage
 Add `netdev` to your `Cargo.toml`:
@@ -56,22 +57,20 @@ For more details, see [examples][examples-url] or [doc][doc-url].
 
 ## Platform notes
 
-- Linux uses routes and destination rules to choose a UDP lookup destination
-  outside more-specific prefixes when possible. The kernel selects the route.
-  When the table is unavailable, it uses a fixed destination, as do several other
-  platforms. A split VPN can affect that fallback.
-- On Android, the host must initialize `ndk-context` before the first interface
-  or traffic-counter lookup with `android-extra`. Some Android runtimes do this
-  during startup.
-  A missing context aborts the process in builds using `panic = "abort"`.
-  Android network and Wi-Fi metadata also depend on app permissions such as
-  `ACCESS_NETWORK_STATE` and `ACCESS_WIFI_STATE`. For standalone binaries without
-  an Android context, use `default-features = false` and enable `gateway` as needed.
-- On macOS, Xcode targets that perform the final link may need to link
-  `SystemConfiguration.framework`. On macOS, iOS and tvOS, the native byte counters
-  wrap at 4 GiB.
-- On illumos, traffic counters, gateway addresses, and DNS servers are unavailable.
-  The default-interface helper can still identify the interface by its source address.
+Interface discovery and default-route lookups are synchronous.
+
+- **Linux** uses routing information to avoid more-specific routes. A split VPN
+  can affect the fallback probe.
+- **Windows** may send ARP requests when `gateway` is enabled.
+- **Android** apps using `android-extra` must initialize `ndk-context` before the
+  first interface or counter lookup. Without it, `panic = "abort"` terminates the process.
+  Some metadata requires `ACCESS_NETWORK_STATE` or `ACCESS_WIFI_STATE`.
+  Standalone binaries can disable default features and enable `gateway` as needed.
+- **macOS** Xcode targets may need to link `SystemConfiguration.framework`.
+  Byte counters wrap at 4 GiB on macOS, iOS, and tvOS.
+- **iOS and tvOS** may wait up to 800 ms for a network path update.
+- **illumos** supports default-interface lookup but lacks traffic counters,
+  gateway addresses, and DNS servers.
 
 ## Project History
 This crate was originally published as [default-net][default-net-crates-io-url]
