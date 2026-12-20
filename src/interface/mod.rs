@@ -144,19 +144,11 @@ fn fill_snapshot(ifaces: &mut Vec<Interface>) {
     use crate::os::windows::interface as backend;
 
     ifaces.clear();
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
-    {
-        // These backends still return their own storage.
-        *ifaces = backend::interfaces();
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
     backend::fill_interfaces(ifaces);
 }
 
-#[cfg(all(
-    test,
-    not(any(target_os = "linux", target_os = "android", target_os = "windows"))
-))]
+// Standalone Android tests have no application context for JNI.
+#[cfg(not(all(target_os = "android", feature = "android-jni")))]
 #[test]
 fn filling_a_snapshot_replaces_old_rows_and_reuses_sufficient_capacity() {
     let mut rows = Vec::with_capacity(32);

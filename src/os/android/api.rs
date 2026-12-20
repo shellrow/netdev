@@ -1,3 +1,4 @@
+use crate::interface::interface::Interface;
 use crate::stats::counters::InterfaceStats;
 use jni::JavaVM;
 #[cfg(feature = "gateway")]
@@ -26,11 +27,11 @@ pub(crate) fn get_interface_stats(name: &str) -> Option<InterfaceStats> {
     with_android_env(|env, _| get_traffic_stats(env, name))
 }
 
-pub(crate) fn collect_interface_extras(if_names: &[String]) -> HashMap<String, InterfaceExtras> {
+pub(crate) fn collect_interface_extras(ifaces: &[Interface]) -> HashMap<String, InterfaceExtras> {
     let mut extras = HashMap::new();
 
     with_android_env(|env, context| {
-        populate_traffic_stats(env, if_names, &mut extras);
+        populate_traffic_stats(env, ifaces, &mut extras);
 
         let mut wifi_ifaces = HashSet::new();
         populate_connectivity_extras(env, context, &mut extras, &mut wifi_ifaces);
@@ -84,10 +85,11 @@ fn try_android_context() -> Option<ndk_context::AndroidContext> {
 
 fn populate_traffic_stats(
     env: &mut jni::JNIEnv<'_>,
-    if_names: &[String],
+    ifaces: &[Interface],
     extras: &mut HashMap<String, InterfaceExtras>,
 ) {
-    for if_name in if_names {
+    for iface in ifaces {
+        let if_name = &iface.name;
         if let Some(stats) = get_traffic_stats(env, if_name) {
             extras.entry(if_name.clone()).or_default().stats = Some(stats);
         }
