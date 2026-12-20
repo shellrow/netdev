@@ -61,7 +61,7 @@ jobs:
           cargo test --no-default-features --features gateway
           cargo test --no-default-features --features gateway,serde
           cargo fmt --manifest-path tests/consumers/Cargo.toml --all --check
-          cargo check --manifest-path tests/consumers/Cargo.toml -p minimal-consumer
+          cargo test --manifest-path tests/consumers/Cargo.toml -p minimal-consumer
           cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer
 
       - name: Test macOS feature aliases
@@ -70,7 +70,7 @@ jobs:
           for features in macos-sc-bindings apple-system-configuration-extra macos-wifi-tx-rate apple-wifi-extra; do
             cargo test --no-default-features --features "$features" --test contracts
           done
-          cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer --features mixed-platform-features
+          cargo test --manifest-path tests/consumers/Cargo.toml --workspace --features gateway-consumer/mixed-platform-features
 
       - name: Check public documentation
         if: runner.os == 'Linux'
