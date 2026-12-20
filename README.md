@@ -37,6 +37,9 @@ See the [Interface][doc-interface-url] struct documentation for more details.
 - illumos
 
 ## Usage
+The 1.0 development branch requires Rust 1.88 or later. For tvOS, use Rust
+1.95 or later with the prebuilt `aarch64-apple-tvos` target.
+
 Add `netdev` to your `Cargo.toml`:
 ```toml
 [dependencies]

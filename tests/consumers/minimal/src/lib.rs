@@ -1,4 +1,10 @@
+#![deny(warnings)]
+
 use netdev::Interface;
+
+pub fn first_up() -> Option<Interface> {
+    netdev::interfaces().find(|row| row.is_up())
+}
 
 // This consumer must compile both with and without another crate enabling gateway.
 pub fn snapshot(mac: mac_addr::MacAddr, network: ipnet::Ipv4Net) -> Interface {
