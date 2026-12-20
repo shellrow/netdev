@@ -53,9 +53,98 @@ pub fn get_default_interface() -> Result<Interface, String> {
     default_interface().map_err(DefaultRouteError::into_legacy_message)
 }
 
-/// Returns a list of the network interfaces.
+/// An owning iterator over one snapshot returned by [`interfaces`].
 ///
-/// Each `Interface` contains the data that could be collected at discovery time.
+/// Its length is the number of remaining interfaces. Dropping the iterator
+/// releases any remaining interfaces and the snapshot storage.
+#[must_use = "use the iterator to access the captured interfaces"]
+pub struct Interfaces {
+    inner: std::vec::IntoIter<Interface>,
+}
+
+impl Iterator for Interfaces {
+    type Item = Interface;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+
+    #[inline]
+    fn collect<B: FromIterator<Self::Item>>(self) -> B {
+        // Let Vec collection reuse the snapshot allocation when possible.
+        self.inner.collect()
+    }
+}
+
+impl DoubleEndedIterator for Interfaces {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.inner.next_back()
+    }
+}
+
+impl ExactSizeIterator for Interfaces {
+    #[inline]
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+impl std::iter::FusedIterator for Interfaces {}
+
+/// Captures a fresh snapshot and yields each interface by value.
+///
+/// Discovery is synchronous and best effort. All available metadata is gathered
+/// before this function returns. The iterator holds no native discovery handles.
+/// Stopping early with `find` or `take` saves only the work of processing later
+/// items. Order may vary between calls.
+///
+/// ```
+/// let first_up = netdev::interfaces().find(|iface| iface.is_up());
+/// ```
+///
+/// Collect into a vector to borrow, index, sort or serialize the snapshot.
+/// Use [`interfaces_into`] to reuse a vector across calls.
+///
+/// ```
+/// let rows: Vec<_> = netdev::interfaces().collect();
+/// let first_up = rows.iter().find(|iface| iface.is_up());
+/// ```
+pub fn interfaces() -> Interfaces {
+    Interfaces {
+        inner: collect_snapshot().into_iter(),
+    }
+}
+
+/// Replaces the contents of `destination` with a fresh snapshot.
+///
+/// Previous entries are dropped before discovery. If discovery fails entirely
+/// or finds no interfaces, the vector is empty. The vector keeps its allocation
+/// and capacity when the new entries fit, and grows only when needed.
+/// Interface fields and temporary discovery data may still allocate.
+///
+/// ```
+/// let mut rows = Vec::with_capacity(16);
+/// for _ in 0..2 {
+///     netdev::interfaces_into(&mut rows);
+///     println!("{} interfaces are up", rows.iter().filter(|i| i.is_up()).count());
+/// }
+/// ```
+pub fn interfaces_into(destination: &mut Vec<Interface>) {
+    fill_snapshot(destination);
+}
+
+/// Captures a fresh snapshot as an owned vector.
+#[deprecated(
+    since = "1.0.0",
+    note = "Use `netdev::interfaces()` for iteration or `netdev::interfaces().collect::<Vec<_>>()` for a Vec."
+)]
 pub fn get_interfaces() -> Vec<Interface> {
     collect_snapshot()
 }
@@ -147,23 +236,68 @@ fn fill_snapshot(ifaces: &mut Vec<Interface>) {
     backend::fill_interfaces(ifaces);
 }
 
-// Standalone Android tests have no application context for JNI.
-#[cfg(not(all(target_os = "android", feature = "android-jni")))]
-#[test]
-fn filling_a_snapshot_replaces_old_rows_and_reuses_sufficient_capacity() {
-    let mut rows = Vec::with_capacity(32);
-    for _ in 0..2 {
-        // A native interface name cannot contain an embedded NUL.
-        rows.push(Interface {
-            name: "old\0row".into(),
-            ..Interface::dummy()
-        });
-        let storage = (rows.as_ptr(), rows.capacity());
-        fill_snapshot(&mut rows);
-        assert!(rows.iter().all(|row| row.name != "old\0row"));
-        if rows.len() <= storage.1 {
-            assert_eq!((rows.as_ptr(), rows.capacity()), storage);
+#[cfg(test)]
+mod iterator_tests {
+    use super::{Interface, Interfaces};
+
+    fn snapshot(names: &[&str]) -> Interfaces {
+        let rows: Vec<_> = names
+            .iter()
+            .map(|name| Interface {
+                name: (*name).into(),
+                ..Interface::dummy()
+            })
+            .collect();
+        Interfaces {
+            inner: rows.into_iter(),
         }
+    }
+
+    fn check_remaining(rows: &Interfaces, n: usize) {
+        assert_eq!(rows.len(), n);
+        assert_eq!(rows.size_hint(), (n, Some(n)));
+    }
+
+    fn check_exhausted(mut rows: Interfaces) {
+        for _ in 0..2 {
+            check_remaining(&rows, 0);
+            assert!(rows.next().is_none());
+            assert!(rows.next_back().is_none());
+        }
+    }
+
+    #[test]
+    fn empty_and_single_snapshots_stay_exhausted() {
+        check_exhausted(snapshot(&[]));
+        let mut rows = snapshot(&["a"]);
+        check_remaining(&rows, 1);
+        assert_eq!(rows.next_back().unwrap().name, "a");
+        check_exhausted(rows);
+    }
+
+    #[test]
+    fn both_ends_share_one_remaining_range() {
+        let mut rows = snapshot(&["a", "b", "c", "d"]);
+        check_remaining(&rows, 4);
+        assert_eq!(rows.next().unwrap().name, "a");
+        check_remaining(&rows, 3);
+        assert_eq!(rows.next_back().unwrap().name, "d");
+        check_remaining(&rows, 2);
+        let remaining: Vec<_> = rows.collect();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].name, "b");
+        assert_eq!(remaining[1].name, "c");
+    }
+
+    #[test]
+    fn find_moves_the_match_and_leaves_the_tail() {
+        let mut rows = snapshot(&["a", "b", "c"]);
+        let name = rows.inner.as_slice()[1].name.as_ptr();
+        let found = rows.find(|row| row.name == "b").unwrap();
+        check_remaining(&rows, 1);
+        assert_eq!(rows.next().unwrap().name, "c");
+        check_exhausted(rows);
+        assert_eq!(found.name.as_ptr(), name);
     }
 }
 

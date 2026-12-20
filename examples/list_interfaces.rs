@@ -1,8 +1,7 @@
 // This example shows all interfaces and their properties.
 
 fn main() {
-    let interfaces = netdev::get_interfaces();
-    for interface in interfaces {
+    for interface in netdev::interfaces() {
         println!("Interface:");
         println!("\tIndex: {}", interface.index);
         println!("\tName: {}", interface.name);
