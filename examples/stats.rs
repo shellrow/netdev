@@ -1,7 +1,7 @@
 use std::thread::sleep;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use netdev::{self, Interface};
+use netdev::Interface;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut iface = netdev::default_interface()?;
@@ -10,11 +10,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         iface.index, iface.name
     );
 
-    // Initial stats
-    println!("[Initial stats]");
+    // Counters can reset or wrap, especially on Apple platforms.
     print_stats(&iface);
 
-    // Update stats every second for 3 seconds
     for i in 1..=3 {
         sleep(Duration::from_secs(1));
         iface.update_stats()?;
@@ -29,11 +27,12 @@ fn print_stats(iface: &Interface) {
     match &iface.stats {
         Some(stats) => {
             println!(
-                "RX: {:>12} bytes, TX: {:>12} bytes at {:?}",
-                stats.rx_bytes,
-                stats.tx_bytes,
-                stats.timestamp.unwrap_or(SystemTime::UNIX_EPOCH)
+                "RX: {:>12} bytes, TX: {:>12} bytes",
+                stats.rx_bytes, stats.tx_bytes
             );
+            if let Some(timestamp) = stats.timestamp {
+                println!("Collected at {timestamp:?}");
+            }
         }
         None => {
             println!("No statistics available for interface: {}", iface.name);

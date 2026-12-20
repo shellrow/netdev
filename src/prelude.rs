@@ -1,4 +1,8 @@
-/// Common imports for interface discovery and inspection.
+//! Common interface types and the original 0.48 lookup functions.
+//!
+//! Import the 1.0 functions explicitly, for example with
+//! `use netdev::{interfaces, interfaces_into};`.
+
 #[allow(deprecated)]
 pub use crate::interface::get_interfaces;
 pub use crate::interface::interface::Interface;

@@ -1,19 +1,19 @@
 //! Cross-platform library for enumerating network interfaces and their addresses, link properties, and traffic counters.
 //!
-//! [`interfaces`] captures a snapshot before iteration begins. Use [`interfaces_into`]
-//! to reuse a vector across snapshots. Metadata availability depends on the OS and driver.
-//! Discovery is synchronous and may perform file, socket, and system service calls.
-//! On iOS and tvOS it can wait up to 800 ms for a network path update.
-//! On macOS, `macos-wifi-tx-rate` enables Wi-Fi transmit rate queries that may
-//! perform synchronous IPC through CoreWLAN. The default `macos-sc-bindings`
-//! feature enables additional SystemConfiguration bindings. Basic discovery
-//! remains available with this feature disabled.
+//! [`interfaces`] captures a snapshot and yields owned [`Interface`] values.
+//! Discovery is synchronous and best effort. An empty snapshot can mean
+//! discovery failed. Metadata availability depends on the OS, driver and permissions.
 //!
 //! ```
 //! for interface in netdev::interfaces() {
 //!     println!("{}: {:?}", interface.name, interface.ip_addrs_with_prefix());
 //! }
 //! ```
+//!
+//! To migrate from [`get_interfaces`], use `interfaces().collect::<Vec<_>>()`
+//! when you need a vector, or [`interfaces_into`] to reuse one across calls.
+//!
+//! # Default routes
 //!
 #![cfg_attr(
     feature = "gateway",
@@ -24,10 +24,24 @@
     doc = "`default_interface` and `default_gateway` require the `gateway` feature (enabled by default)."
 )]
 //!
-//! On Android, initialize `ndk-context` before discovery or statistics refresh with
-//! the default `android-jni` feature. A missing context can abort the process
-//! when built with `panic = "abort"`.
-//! Standalone binaries can disable default features and enable `gateway` separately.
+//! Each lookup takes a fresh snapshot. A selected interface can lack gateway
+//! information. To inspect both at the same time, use the selected interface's
+//! `gateway` field.
+//!
+//! # Features and platform limits
+//!
+//! - `serde` enables serialization of interface data. Keep `gateway` consistent
+//!   between readers and writers because it changes the fields on [`Interface`].
+//! - On Android, initialize `ndk-context` before discovery or statistics refresh
+//!   with the default `android-jni` feature. A missing context can abort the
+//!   process with `panic = "abort"`. Standalone binaries can disable defaults
+//!   and enable `gateway` separately.
+//! - On macOS, `macos-wifi-tx-rate` enables synchronous Wi-Fi transmit rate
+//!   queries through CoreWLAN. The default `macos-sc-bindings` feature enables
+//!   additional SystemConfiguration bindings. Basic discovery works without it.
+//! - On iOS and tvOS, discovery can wait up to 800 ms for a network path update.
+//! - On Windows, `gateway` can cause ARP requests during discovery.
+//! - On illumos, traffic counters, gateway addresses and DNS servers are unavailable.
 
 pub mod interface;
 pub mod net;
