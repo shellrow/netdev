@@ -1,6 +1,7 @@
 //! Compatibility checks from outside the crate, including the original import paths.
 
 use netdev::interface::ipv6_addr_flags::Ipv6AddrFlags;
+use netdev::net::db::oui;
 use netdev::prelude::*;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
@@ -23,6 +24,10 @@ const _: fn(&Interface) -> Vec<IpNet> = Interface::ip_addrs_with_prefix;
 const _: fn(&mut Interface) -> std::io::Result<()> = Interface::update_stats;
 const _: fn(&mut Interface) = Interface::update_oper_state;
 const _: fn(&str) -> OperState = netdev::interface::state::operstate;
+const _: &[&str] = oui::KNOWN_VM_MAC_PREFIXES;
+const _: &[&str] = oui::KNOWN_LOOPBACK_MAC_ADDRESSES;
+const _: fn(&MacAddr) -> bool = oui::is_virtual_mac;
+const _: fn(&MacAddr) -> bool = oui::is_known_loopback_mac;
 
 #[allow(deprecated)]
 mod legacy_enumeration {
@@ -307,15 +312,29 @@ fn snapshots_read_and_write_the_0_48_json_shape() {
     );
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn deserialized_addresses_survive_incomplete_ipv6_metadata() {
+    let mut row = sample();
+    let networks = row.ip_addrs_with_prefix();
+    // A caller can persist a row after editing each vector independently.
+    row.ipv6_scope_ids.truncate(1);
+    row.ipv6_addr_flags.clear();
+    let json = serde_json::to_vec(&row).unwrap();
+    let restored: Interface = serde_json::from_slice(&json).unwrap();
+    assert_eq!(restored, row);
+    assert_eq!(restored.ip_addrs_with_prefix(), networks);
+}
+
 // These types and import paths are part of the target-specific public API.
 mod flags {
     use netdev::Interface;
     use netdev::interface::flags;
 
     #[cfg(unix)]
-    type Flag = libc::c_int;
+    use libc::c_int as Flag;
     #[cfg(windows)]
-    type Flag = u32;
+    use std::primitive::u32 as Flag;
 
     const _: Flag = flags::IFF_UP;
     const _: Flag = flags::IFF_BROADCAST;

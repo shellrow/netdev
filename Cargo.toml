@@ -3,6 +3,7 @@ name = "netdev"
 version = "0.48.1"
 authors = ["shellrow <shellrow@foctal.com>"]
 edition = "2024"
+rust-version = "1.88"
 description = "Cross-platform library for enumerating network interfaces with metadata."
 repository = "https://github.com/shellrow/netdev"
 readme = "README.md"

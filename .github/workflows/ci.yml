@@ -10,6 +10,31 @@ permissions:
   contents: read
 
 jobs:
+  msrv:
+    name: Rust 1.88 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.88.0 --profile minimal --no-self-update
+      - run: cargo +1.88.0 test --no-default-features
+      - run: cargo +1.88.0 test --all-features
+      - name: Check Android and BSD targets on Rust 1.88
+        if: runner.os == 'Linux'
+        run: |
+          for target in aarch64-linux-android x86_64-unknown-freebsd x86_64-unknown-netbsd; do
+            rustup target add --toolchain 1.88.0 "$target"
+            cargo +1.88.0 check --target "$target" --all-features --tests
+          done
+      - name: Check the prebuilt tvOS target on Rust 1.95
+        if: runner.os == 'macOS'
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update --target aarch64-apple-tvos
+          cargo +1.95.0 check --target aarch64-apple-tvos --all-features --tests
+
   native:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

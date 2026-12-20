@@ -1,3 +1,18 @@
+#![deny(warnings)]
+
+use netdev::{DefaultRouteError, Interface, NetworkDevice};
+
+// Compile the migrated calls without depending on a live default route.
+#[test]
+fn migrated_lookups_share_the_same_types() {
+    fn lookup() -> Result<(Interface, NetworkDevice), DefaultRouteError> {
+        Ok((netdev::default_interface()?, netdev::default_gateway()?))
+    }
+
+    let _: fn() -> Option<Interface> = minimal_consumer::first_up;
+    let _: fn() -> Result<(Interface, NetworkDevice), DefaultRouteError> = lookup;
+}
+
 #[test]
 fn gateway_fields_reach_the_serde_only_consumer() {
     let network: netdev::ipnet::Ipv4Net = "192.0.2.9/24".parse().unwrap();
