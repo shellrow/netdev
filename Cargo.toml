@@ -1,6 +1,6 @@
 [package]
 name = "netdev"
-version = "0.48.1"
+version = "1.0.0"
 authors = ["shellrow <shellrow@foctal.com>"]
 edition = "2024"
 rust-version = "1.88"
