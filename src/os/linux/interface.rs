@@ -1,116 +1,24 @@
 use super::netlink;
 use crate::interface::interface::Interface;
-use crate::interface::state::OperState;
-use crate::ipnet::{Ipv4Net, Ipv6Net};
-use crate::net::mac::MacAddr;
-use crate::os::unix::interface::unix_interfaces;
+use crate::os::linux::netlink_data::fill_from_netlink;
 #[cfg(feature = "gateway")]
 use crate::os::unix::route::{attach_gateways, mark_default};
-use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[cfg(feature = "gateway")]
-use crate::net::device::NetworkDevice;
+use crate::net::{device::NetworkDevice, mac::MacAddr};
 #[cfg(feature = "gateway")]
 use crate::os::unix::dns::get_system_dns_conf;
 #[cfg(feature = "gateway")]
 use std::collections::HashMap;
 
-fn push_ipv4(v: &mut Vec<Ipv4Net>, add: (Ipv4Addr, u8)) {
-    if v.iter()
-        .any(|n| n.addr() == add.0 && n.prefix_len() == add.1)
-    {
-        return;
-    }
-    if let Ok(net) = Ipv4Net::new(add.0, add.1) {
-        v.push(net);
-    }
-}
-
-fn push_ipv6(v: &mut Vec<Ipv6Net>, add: (Ipv6Addr, u8)) -> bool {
-    if v.iter()
-        .any(|n| n.addr() == add.0 && n.prefix_len() == add.1)
-    {
-        return false;
-    }
-    if let Ok(net) = Ipv6Net::new(add.0, add.1) {
-        v.push(net);
-        return true;
-    }
-    false
-}
-
-#[inline]
-fn calc_v6_scope_id(addr: &Ipv6Addr, ifindex: u32) -> u32 {
-    let seg0 = addr.segments()[0];
-    if (seg0 & 0xffc0) == 0xfe80 {
-        ifindex
-    } else {
-        0
-    }
-}
-
-pub fn interfaces() -> Vec<Interface> {
-    let mut ifaces = Vec::new();
-    // Fill ifaces via netlink first
-    // If netlink fails, fallback to unix_interfaces
-    match netlink::collect_interfaces() {
-        Ok(rows) => {
-            for r in rows {
-                let mut iface = Interface {
-                    index: r.index,
-                    name: r.name,
-                    friendly_name: None,
-                    description: None,
-                    if_type: crate::prelude::InterfaceType::Unknown,
-                    mac_addr: r.mac.map(MacAddr::from_octets),
-                    ipv4: Vec::new(),
-                    ipv6: Vec::new(),
-                    ipv6_scope_ids: Vec::new(),
-                    ipv6_addr_flags: Vec::new(),
-                    flags: r.flags,
-                    oper_state: OperState::from_if_flags(r.flags),
-                    transmit_speed: None,
-                    receive_speed: None,
-                    auto_negotiate: None,
-                    dhcp_v4_enabled: None,
-                    dhcp_v6_enabled: None,
-                    stats: r.stats,
-                    #[cfg(feature = "gateway")]
-                    gateway: None,
-                    #[cfg(feature = "gateway")]
-                    dns_servers: Vec::new(),
-                    mtu: r.mtu,
-                    #[cfg(feature = "gateway")]
-                    default: false,
-                };
-
-                for (a, p) in r.ipv4 {
-                    push_ipv4(&mut iface.ipv4, (a, p));
-                }
-                for (i, (a, p)) in r.ipv6.into_iter().enumerate() {
-                    if push_ipv6(&mut iface.ipv6, (a, p)) {
-                        iface.ipv6_scope_ids.push(calc_v6_scope_id(&a, iface.index));
-                        let raw = r.ipv6_addr_flags.get(i).copied().unwrap_or(0);
-                        iface
-                            .ipv6_addr_flags
-                            .push(super::ipv6_addr_flags::from_netlink_flags(raw));
-                    }
-                }
-
-                ifaces.push(iface);
-            }
-        }
-        Err(_) => {
-            // Fallback: unix ifaddrs
-            unix_interfaces(&mut ifaces);
-        }
-    }
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
+    fill_from_netlink(ifaces, netlink::collect_interfaces());
 
     // Fill gateway info if feature enabled
     #[cfg(feature = "gateway")]
     let default_source = match netlink::collect_routes() {
         Ok(routes) => {
-            attach_gateways(&mut ifaces, routes.gateways, |row| NetworkDevice {
+            attach_gateways(ifaces, routes.gateways, |row| NetworkDevice {
                 mac_addr: row.mac.map(MacAddr::from_octets).unwrap_or(MacAddr::zero()),
                 ipv4: row.gw_v4,
                 ipv6: row.gw_v6,
@@ -120,7 +28,7 @@ pub fn interfaces() -> Vec<Interface> {
         Err(_) => {
             // Fallback: procfs
             let mut gateway_map: HashMap<String, NetworkDevice> = super::procfs::get_gateway_map();
-            for iface in &mut ifaces {
+            for iface in ifaces.iter_mut() {
                 if let Some(gateway) = gateway_map.remove(&iface.name) {
                     iface.gateway = Some(gateway);
                 }
@@ -130,7 +38,7 @@ pub fn interfaces() -> Vec<Interface> {
     };
 
     // Fill other info
-    for iface in &mut ifaces {
+    for iface in ifaces.iter_mut() {
         iface.if_type = super::sysfs::get_interface_type(&iface.name);
         let if_speed = super::sysfs::get_interface_speed(&iface.name);
         iface.transmit_speed = if_speed;
@@ -149,6 +57,5 @@ pub fn interfaces() -> Vec<Interface> {
         }
     }
     #[cfg(feature = "gateway")]
-    mark_default(&mut ifaces, default_source, None, get_system_dns_conf);
-    ifaces
+    mark_default(ifaces, default_source, None, get_system_dns_conf);
 }
