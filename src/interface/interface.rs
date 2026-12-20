@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Interface {
-    /// OS-assigned index of network interface. This is an integer which uniquely identifies the interface
-    /// on this machine.
+    /// OS interface index, or zero when unavailable.
+    ///
+    /// Several entries can share an index, and the OS can reuse indices after
+    /// network changes. Keep the selected entry when working with a snapshot.
     pub index: u32,
     /// System name of the interface.
     ///
@@ -103,7 +105,7 @@ pub struct Interface {
     /// The counters are cumulative totals reported by the OS, typically since boot.
     /// See [`InterfaceStats`] for details.
     /// This field may be `None` when the current platform or adapter does not expose statistics.
-    /// Use `Interface::update_stats` to refresh the snapshot in place.
+    /// Use [`Interface::update_stats`] to refresh just the counters and timestamp.
     pub stats: Option<InterfaceStats>,
     /// Default gateway associated with this interface, when known.
     ///
@@ -126,7 +128,9 @@ pub struct Interface {
     pub mtu: Option<u32>,
     /// Whether this interface was identified as the default route.
     ///
-    /// This field is available only with the `gateway` feature.
+    /// This field is available only with the `gateway` feature. A fallback
+    /// [default interface](crate::default_interface) lookup can return an entry
+    /// with this flag unset.
     #[cfg(feature = "gateway")]
     pub default: bool,
 }
@@ -225,7 +229,8 @@ impl Interface {
     pub fn is_oper_up(&self) -> bool {
         self.oper_state == OperState::Up
     }
-    /// Refreshes `Interface::oper_state` from the operating system.
+    /// Refreshes the operational state by name. The cached flags are unchanged,
+    /// so [`Self::is_up`] and [`Self::is_oper_up`] can differ.
     pub fn update_oper_state(&mut self) {
         self.oper_state = super::state::operstate(&self.name);
     }

@@ -21,7 +21,7 @@ fn main() {
         if let Some(mac_addr) = interface.mac_addr {
             println!("\tMAC Address: {}", mac_addr);
         } else {
-            println!("\tMAC Address: (Failed to get mac address)");
+            println!("\tMAC Address: (unavailable)");
         }
         println!("\tIPv4: {:?}", interface.ipv4);
 
@@ -54,7 +54,13 @@ fn main() {
             } else {
                 format!(" [{}]", flag_strs.join(", "))
             };
-            println!("\tIPv6: {:?}%{}{}", ipv6, scope_id, flag_str);
+            let addr = ipv6.addr();
+            let prefix = ipv6.prefix_len();
+            if scope_id == 0 {
+                println!("\tIPv6: {addr}/{prefix}{flag_str}");
+            } else {
+                println!("\tIPv6: {addr}%{scope_id}/{prefix}{flag_str}");
+            }
         }
 
         println!("\tTransmit Speed: {:?}", interface.transmit_speed);
@@ -70,7 +76,7 @@ fn main() {
             println!("\tIPv4 Address: {:?}", gateway.ipv4);
             println!("\tIPv6 Address: {:?}", gateway.ipv6);
         } else {
-            println!("Gateway: (Not found)");
+            println!("Gateway: (unavailable)");
         }
         #[cfg(feature = "gateway")]
         println!("DNS Servers: {:?}", interface.dns_servers);
