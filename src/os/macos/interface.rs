@@ -1,5 +1,7 @@
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
-use crate::os::macos::sc::{get_sc_interface_map, is_fd_exhausted, read_sc_plist_interface_map};
+use crate::os::macos::sc::{
+    get_sc_interface_map, is_fd_exhausted, is_refused, read_sc_plist_interface_map,
+};
 #[cfg(feature = "apple-wifi-extra")]
 use crate::os::macos::wifi::get_wifi_transmit_rate;
 use crate::{
@@ -19,6 +21,10 @@ pub fn interfaces() -> Vec<Interface> {
         // preferences and SCNetworkInterfaceGetLocalizedDisplayName crashes
         // inside CoreFoundation. Return the interfaces without SC metadata.
         Err(err) if is_fd_exhausted(&err) => HashMap::new(),
+        // Where reading the interfaces plist is refused (a sandbox), the ICU
+        // data that SCNetworkInterfaceGetLocalizedDisplayName needs usually
+        // is too, and it crashes inside CoreFoundation the same way.
+        Err(err) if is_refused(&err) => HashMap::new(),
         // Fallback to SCNetworkInterfaceCopyAll ...
         Err(_) => get_sc_interface_map(),
     };
