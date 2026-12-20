@@ -1,4 +1,5 @@
 /// Common imports for interface discovery and inspection.
+#[allow(deprecated)]
 pub use crate::interface::get_interfaces;
 pub use crate::interface::interface::Interface;
 pub use crate::interface::state::OperState;

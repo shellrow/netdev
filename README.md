@@ -43,6 +43,11 @@ Add `netdev` to your `Cargo.toml`:
 netdev = "0.48"
 ```
 
+On the 1.0 development branch, use `netdev::interfaces()` to iterate over a
+snapshot or `netdev::interfaces_into(&mut rows)` to reuse a vector. Both finish
+discovery before returning. The 0.x `get_interfaces()` function still returns
+a vector and is deprecated in 1.0.
+
 ## Cargo features
 
 | Feature | Default | Effect | Deprecated alias |

@@ -1,6 +1,7 @@
 //! Cross-platform library for enumerating network interfaces and their addresses, link properties, and traffic counters.
 //!
-//! [`get_interfaces`] returns a snapshot. Metadata availability depends on the OS and driver.
+//! [`interfaces`] captures a snapshot before iteration begins. Use [`interfaces_into`]
+//! to reuse a vector across snapshots. Metadata availability depends on the OS and driver.
 //! Discovery is synchronous and may perform file, socket, and system service calls.
 //! On iOS and tvOS it can wait up to 800 ms for a network path update.
 //! On macOS, `macos-wifi-tx-rate` enables Wi-Fi transmit rate queries that may
@@ -9,7 +10,7 @@
 //! remains available with this feature disabled.
 //!
 //! ```
-//! for interface in netdev::get_interfaces() {
+//! for interface in netdev::interfaces() {
 //!     println!("{}: {:?}", interface.name, interface.ip_addrs_with_prefix());
 //! }
 //! ```
@@ -38,8 +39,8 @@ pub mod stats;
 
 pub use ipnet;
 
-pub use interface::get_interfaces;
 pub use interface::interface::Interface;
+pub use interface::{Interfaces, interfaces, interfaces_into};
 pub use net::device::NetworkDevice;
 pub use net::mac::MacAddr;
 
@@ -51,6 +52,8 @@ pub use route::{DefaultRouteError, default_gateway};
 #[cfg(feature = "gateway")]
 #[allow(deprecated)]
 pub use interface::get_default_interface;
+#[allow(deprecated)]
+pub use interface::get_interfaces;
 #[cfg(feature = "gateway")]
 #[allow(deprecated)]
 pub use route::get_default_gateway;

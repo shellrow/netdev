@@ -14,14 +14,62 @@ const _: () = assert!(cfg!(feature = "macos-wifi-tx-rate"));
 const _: () = assert!(cfg!(feature = "macos-sc-bindings"));
 
 // Use function pointers so that these checks never depend on the host's routes.
-const _: fn() -> Vec<Interface> = netdev::get_interfaces;
-const _: fn() -> Vec<netdev::Interface> = netdev::interface::get_interfaces;
-const _: fn() -> Vec<netdev::interface::interface::Interface> = get_interfaces;
+const _: fn() -> netdev::Interfaces = netdev::interface::interfaces;
+const _: fn() -> netdev::interface::Interfaces = netdev::interfaces;
+const _: fn(&mut Vec<Interface>) = netdev::interfaces_into;
+const _: fn(&mut Vec<Interface>) = netdev::interface::interfaces_into;
 const _: fn(&Interface) -> Vec<IpAddr> = Interface::ip_addrs;
 const _: fn(&Interface) -> Vec<IpNet> = Interface::ip_addrs_with_prefix;
 const _: fn(&mut Interface) -> std::io::Result<()> = Interface::update_stats;
 const _: fn(&mut Interface) = Interface::update_oper_state;
 const _: fn(&str) -> OperState = netdev::interface::state::operstate;
+
+#[allow(deprecated)]
+mod legacy_enumeration {
+    use super::*;
+
+    const _: fn() -> Vec<Interface> = netdev::get_interfaces;
+    const _: fn() -> Vec<netdev::Interface> = netdev::interface::get_interfaces;
+    const _: fn() -> Vec<netdev::interface::interface::Interface> = get_interfaces;
+}
+
+#[test]
+fn interfaces_is_an_owned_exact_double_ended_iterator() {
+    fn check<I>()
+    where
+        I: Iterator<Item = Interface>
+            + ExactSizeIterator
+            + DoubleEndedIterator
+            + std::iter::FusedIterator
+            + Send
+            + Sync
+            + Unpin
+            + 'static,
+    {
+    }
+
+    check::<netdev::Interfaces>();
+}
+
+// Standalone Android tests have no application context for JNI.
+#[cfg(not(all(target_os = "android", feature = "android-jni")))]
+#[test]
+fn interfaces_into_replaces_rows_and_reuses_sufficient_capacity() {
+    let mut rows = Vec::with_capacity(32);
+    for _ in 0..2 {
+        // A native interface name cannot contain an embedded NUL.
+        rows.push(Interface {
+            name: "old\0row".into(),
+            ..sample()
+        });
+        let storage = (rows.as_ptr(), rows.capacity());
+        netdev::interfaces_into(&mut rows);
+        assert!(rows.iter().all(|row| row.name != "old\0row"));
+        if rows.len() <= storage.1 {
+            assert_eq!((rows.as_ptr(), rows.capacity()), storage);
+        }
+    }
+}
 
 #[cfg(feature = "gateway")]
 mod gateway {
