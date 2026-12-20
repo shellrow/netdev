@@ -12,7 +12,7 @@ categories = ["network-programming"]
 license = "MIT"
 
 [dependencies]
-mac-addr = { version = "0.3" }
+mac-addr = { version = "0.4" }
 serde = { version = "1", features = ["derive"], optional = true }
 ipnet = { version = "2.12" }
 

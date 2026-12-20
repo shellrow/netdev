@@ -44,11 +44,11 @@ fn parse_arp_map(text: &str) -> HashMap<(String, Ipv4Addr), MacAddr> {
         if flags & 2 == 0 {
             continue;
         }
+        let Ok(mac) = MacAddr::try_from_hex_format(fields[3]) else {
+            continue;
+        };
         if let Ok(ip) = fields[0].parse() {
-            map.insert(
-                (fields[5].to_owned(), ip),
-                MacAddr::from_hex_format(fields[3]),
-            );
+            map.insert((fields[5].to_owned(), ip), mac);
         }
     }
     map
@@ -110,9 +110,20 @@ fn parse_ipv6_gateway_map(text: &str) -> HashMap<String, Ipv6Addr> {
 }
 
 pub fn get_gateway_map() -> HashMap<String, NetworkDevice> {
+    build_gateway_map(
+        get_arp_map(),
+        get_ipv4_gateway_map(),
+        get_ipv6_gateway_map(),
+    )
+}
+
+fn build_gateway_map(
+    mut arp_map: HashMap<(String, Ipv4Addr), MacAddr>,
+    ipv4: HashMap<String, Ipv4Addr>,
+    ipv6: HashMap<String, Ipv6Addr>,
+) -> HashMap<String, NetworkDevice> {
     let mut gateway_map: HashMap<String, NetworkDevice> = HashMap::new();
-    let mut arp_map = get_arp_map();
-    for (if_name, ipv4_addr) in get_ipv4_gateway_map() {
+    for (if_name, ipv4_addr) in ipv4 {
         let mac = arp_map.remove(&(if_name.clone(), ipv4_addr));
         let gateway = gateway_map.entry(if_name).or_insert(NetworkDevice::new());
         if let Some(mac_addr) = mac {
@@ -120,7 +131,7 @@ pub fn get_gateway_map() -> HashMap<String, NetworkDevice> {
         }
         gateway.ipv4.push(ipv4_addr);
     }
-    for (if_name, ipv6_addr) in get_ipv6_gateway_map() {
+    for (if_name, ipv6_addr) in ipv6 {
         let gateway = gateway_map.entry(if_name).or_insert(NetworkDevice::new());
         gateway.ipv6.push(ipv6_addr);
     }
@@ -146,6 +157,38 @@ mod tests {
             map[&("eth1".into(), ip)],
             MacAddr::from_octets([6, 7, 8, 9, 10, 11])
         );
+    }
+
+    #[test]
+    fn malformed_arp_addresses_do_not_create_or_replace_entries() {
+        let invalid = "192.0.2.1 0x1 0x2 00:ZZ:22:33:44:55 * eth0";
+        assert!(parse_arp_map(invalid).is_empty());
+
+        let map = parse_arp_map(&format!(
+            "192.0.2.1 0x1 0x2 02:00:00:00:00:AB * eth0\n{invalid}\n\
+             192.0.2.1 0x1 0x2 0:1:2:3:4:5 * eth0"
+        ));
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(
+            map[&("eth0".into(), ip)],
+            MacAddr::from_octets([2, 0, 0, 0, 0, 0xab])
+        );
+    }
+
+    #[test]
+    fn complete_arp_entries_can_contain_a_zero_address() {
+        let map = parse_arp_map("192.0.2.1 0x1 0x2 00:00:00:00:00:00 * eth0");
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(map[&("eth0".into(), ip)], MacAddr::zero());
+    }
+
+    #[test]
+    fn unresolved_mac_preserves_the_gateway_ip() {
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        let arp = parse_arp_map("192.0.2.1 0x1 0x2 00:ZZ:22:33:44:55 * eth0");
+        let gateways = build_gateway_map(arp, HashMap::from([("eth0".into(), ip)]), HashMap::new());
+        assert_eq!(gateways["eth0"].ipv4, [ip]);
+        assert_eq!(gateways["eth0"].mac_addr, MacAddr::zero());
     }
 
     #[test]

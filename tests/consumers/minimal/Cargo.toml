@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 # Keep the consumer's public type dependencies independent of netdev's manifest.
 ipnet = "2.12"
-mac-addr = "0.3"
+mac-addr = "0.4"
 netdev = { path = "../../..", default-features = false, features = ["serde"] }
 serde_json = "1"
 

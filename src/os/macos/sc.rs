@@ -1,7 +1,6 @@
 //! SystemConfiguration::NetworkInterface-related types and functions for macOS.
 
 use crate::interface::types::InterfaceType;
-use mac_addr::MacAddr;
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_system_configuration::SCNetworkInterface;
 use std::collections::HashMap;
@@ -14,8 +13,6 @@ const SC_PREFS_PATH: &str = "/Library/Preferences/SystemConfiguration/preference
 pub(crate) struct SCInterface {
     #[allow(dead_code)]
     pub bsd_name: String,
-    #[allow(dead_code)]
-    pub mac: Option<MacAddr>,
     pub friendly_name: Option<String>,
     pub sc_type: Option<String>,
     #[allow(dead_code)]
@@ -73,17 +70,12 @@ pub(crate) fn get_sc_interface_map() -> HashMap<String, SCInterface> {
 
         let friendly_name = sc_iface.localized_display_name().map(|s| s.to_string());
 
-        let mac: Option<MacAddr> = sc_iface
-            .hardware_address_string()
-            .map(|mac_str| MacAddr::from_hex_format(&mac_str.to_string()));
-
         if_map.insert(
             name.clone(),
             SCInterface {
                 bsd_name: name,
                 friendly_name,
                 sc_type: sc_if_type,
-                mac,
                 active: None,
                 dhcp_v4_enabled: None,
                 dhcp_v6_enabled: None,
@@ -136,26 +128,12 @@ fn load_sc_interfaces_plist_map(bytes: &[u8]) -> HashMap<String, SCInterface> {
 
         let active = d.get("Active").and_then(|v| v.as_boolean());
 
-        let mac = d
-            .get("IOMACAddress")
-            .and_then(|v| v.as_data())
-            .and_then(|data| {
-                if data.len() == 6 {
-                    let mut a = [0u8; 6];
-                    a.copy_from_slice(data);
-                    Some(MacAddr::from_octets(a))
-                } else {
-                    None
-                }
-            });
-
         map.insert(
             bsd.clone(),
             SCInterface {
                 bsd_name: bsd,
                 friendly_name,
                 sc_type,
-                mac,
                 active,
                 dhcp_v4_enabled: None,
                 dhcp_v6_enabled: None,
@@ -262,7 +240,6 @@ fn insert_service_metadata(map: &mut HashMap<String, SCInterface>, service: &pli
         bsd_name.to_string(),
         SCInterface {
             bsd_name: bsd_name.to_string(),
-            mac: None,
             friendly_name,
             sc_type,
             active: None,
@@ -297,9 +274,6 @@ fn merge_sc_interface_maps(
             ..SCInterface::default()
         });
 
-        if entry.mac.is_none() {
-            entry.mac = overlay_iface.mac;
-        }
         if overlay_iface.friendly_name.is_some() {
             entry.friendly_name = overlay_iface.friendly_name;
         }

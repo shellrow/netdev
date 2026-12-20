@@ -23,6 +23,18 @@ If your library exposes netdev types, coordinate the upgrade with downstream
 users. Rust treats `netdev::Interface` from 0.48 and 1.x as distinct types.
 Run `cargo tree -d` to check for multiple versions.
 
+### MAC addresses
+
+netdev 1.0 re-exports `MacAddr` from `mac-addr` 0.4. netdev 0.48 uses 0.3.
+If you exchange MAC addresses with netdev, import `netdev::MacAddr` or update
+your direct or workspace dependency to `mac-addr = "0.4"`. The two versions
+define distinct types. If you need both, convert a 0.3 address with
+`netdev::MacAddr::from_octets(old.octets())`.
+
+For fixed-width text, use `MacAddr::try_from_hex_format` to distinguish invalid
+input from a valid all-zero address. `MacAddr::from_hex_format` now returns
+the all-zero address for any malformed input.
+
 ## Replace deprecated calls
 
 The prelude keeps its 0.48 exports. Import the new functions explicitly or
