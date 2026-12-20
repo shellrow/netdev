@@ -1,5 +1,4 @@
 use std::ffi::CString;
-use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::raw::c_char;
 
@@ -32,33 +31,78 @@ fn ifa_flags_u32(f: u32) -> u32 {
     f
 }
 
-#[cfg(target_os = "android")]
-pub fn unix_interfaces() -> Vec<Interface> {
-    use crate::os::android;
+struct IfAddrs {
+    head: *mut libc::ifaddrs,
+    free: unsafe extern "C" fn(*mut libc::ifaddrs),
+}
 
-    if let Some((getifaddrs, freeifaddrs)) = android::get_libc_ifaddrs() {
-        return unix_interfaces_inner(getifaddrs, freeifaddrs);
+impl Drop for IfAddrs {
+    fn drop(&mut self) {
+        // SAFETY: We own the original list head and its matching release function.
+        unsafe { (self.free)(self.head) };
     }
-    Vec::new()
 }
 
-#[cfg(not(target_os = "android"))]
-pub fn unix_interfaces() -> Vec<Interface> {
-    unix_interfaces_inner(libc::getifaddrs, libc::freeifaddrs)
+/// Populate the empty destination supplied by the platform backend.
+pub(crate) fn unix_interfaces(ifaces: &mut Vec<Interface>) {
+    #[cfg(not(target_os = "android"))]
+    use libc::{freeifaddrs, getifaddrs};
+    #[cfg(target_os = "android")]
+    let Some((getifaddrs, freeifaddrs)) = crate::os::android::get_libc_ifaddrs() else {
+        return;
+    };
+
+    // SAFETY: Both functions come from the same libc, including on Android.
+    unsafe { unix_interfaces_inner(ifaces, getifaddrs, freeifaddrs) };
 }
 
-fn unix_interfaces_inner(
+/// # Safety
+/// On success, `getifaddrs` must transfer a valid native list whose entries and
+/// referenced data stay readable until released by the paired `freeifaddrs`.
+unsafe fn unix_interfaces_inner(
+    ifaces: &mut Vec<Interface>,
     getifaddrs: unsafe extern "C" fn(*mut *mut libc::ifaddrs) -> libc::c_int,
     freeifaddrs: unsafe extern "C" fn(*mut libc::ifaddrs),
-) -> Vec<Interface> {
-    let mut ifaces: Vec<Interface> = Vec::new();
-    let mut addrs: MaybeUninit<*mut libc::ifaddrs> = MaybeUninit::uninit();
-    if unsafe { getifaddrs(addrs.as_mut_ptr()) } != 0 {
-        return ifaces;
+) {
+    debug_assert!(ifaces.is_empty());
+    let mut head = std::ptr::null_mut();
+    // SAFETY: The callback receives a writable output slot. Only success transfers ownership.
+    if unsafe { getifaddrs(&mut head) } != 0 {
+        return;
     }
-    let addrs = unsafe { addrs.assume_init() };
-    let mut addr = addrs;
+    // Consume the list before the index and link-speed queries below.
+    collect_rows(
+        ifaces,
+        IfAddrs {
+            head,
+            free: freeifaddrs,
+        },
+    );
+    for iface in ifaces {
+        if iface.index == 0 {
+            iface.index = if_nametoindex_or_zero(&iface.name);
+        }
+
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        if let Ok(ls) = crate::os::unix::link_speed::get_link_speed(&iface.name) {
+            iface.transmit_speed = ls.bps;
+            iface.receive_speed = ls.bps;
+            iface.auto_negotiate = Some(ls.auto_negotiate);
+        }
+    }
+}
+
+fn collect_rows(ifaces: &mut Vec<Interface>, list: IfAddrs) {
+    let mut addr = list.head;
     while !addr.is_null() {
+        // SAFETY: The list owns every entry and its native data throughout traversal.
         let addr_ref: &libc::ifaddrs = unsafe { &*addr };
         if addr_ref.ifa_name.is_null() {
             addr = addr_ref.ifa_next;
@@ -209,30 +253,6 @@ fn unix_interfaces_inner(
         }
         addr = addr_ref.ifa_next;
     }
-    unsafe {
-        freeifaddrs(addrs);
-    }
-    for iface in &mut ifaces {
-        if iface.index == 0 {
-            iface.index = if_nametoindex_or_zero(&iface.name);
-        }
-
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "tvos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd"
-        ))]
-        if let Some(ls) = crate::os::unix::link_speed::get_link_speed(&iface.name).ok() {
-            iface.transmit_speed = ls.bps;
-            iface.receive_speed = ls.bps;
-
-            iface.auto_negotiate = Some(ls.auto_negotiate);
-        }
-    }
-    ifaces
 }
 
 fn push_ipv4(v: &mut Vec<Ipv4Net>, net: Ipv4Net) -> bool {
@@ -286,6 +306,83 @@ mod tests {
     use std::net::Ipv6Addr;
 
     #[test]
+    fn failed_enumeration_returns_empty_without_freeing_a_list() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static FREED: AtomicBool = AtomicBool::new(false);
+        extern "C" fn fail(_: *mut *mut libc::ifaddrs) -> libc::c_int {
+            -1
+        }
+        extern "C" fn record_free(_: *mut libc::ifaddrs) {
+            FREED.store(true, Ordering::Relaxed);
+        }
+        let mut rows = Vec::with_capacity(1);
+        let storage = (rows.as_ptr(), rows.capacity());
+        // SAFETY: The failing callback transfers no list.
+        unsafe { super::unix_interfaces_inner(&mut rows, fail, record_free) };
+        assert!(rows.is_empty());
+        assert_eq!((rows.as_ptr(), rows.capacity()), storage);
+        assert!(!FREED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_list_with_no_usable_entries_is_still_released() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn unnamed(out: *mut *mut libc::ifaddrs) -> libc::c_int {
+            // SAFETY: A zeroed ifaddrs has null name and next pointers. The caller
+            // supplies a writable slot and transfers this allocation to release.
+            unsafe { *out = Box::into_raw(Box::new(std::mem::zeroed())) };
+            0
+        }
+        unsafe extern "C" fn release(head: *mut libc::ifaddrs) {
+            RELEASES.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: This is the original allocation from unnamed.
+            drop(unsafe { Box::from_raw(head) });
+        }
+
+        let mut rows = Vec::new();
+        // SAFETY: The callbacks own and release the same single-entry list.
+        unsafe { super::unix_interfaces_inner(&mut rows, unnamed, release) };
+        assert!(rows.is_empty());
+        assert_eq!(rows.capacity(), 0);
+        assert_eq!(RELEASES.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn duplicate_ipv6_keeps_first_metadata_and_preserves_alignment() {
+        use crate::interface::ipv6_addr_flags::Ipv6AddrFlags;
+
+        let local = "fe80::1/64".parse().unwrap();
+        let global = "2001:db8::1/64".parse().unwrap();
+        let temporary = Ipv6AddrFlags {
+            temporary: true,
+            ..Default::default()
+        };
+        let unknown = Ipv6AddrFlags::default();
+        let mut addresses = Vec::new();
+        let mut scopes = Vec::new();
+        let mut flags = Vec::new();
+        let mut push = |net, scope, metadata| {
+            super::push_ipv6(
+                &mut addresses,
+                &mut scopes,
+                &mut flags,
+                net,
+                scope,
+                metadata,
+            )
+        };
+        assert!(push(local, 7, temporary));
+        assert!(!push(local, 9, unknown));
+        assert!(push(global, 0, unknown));
+        assert_eq!(addresses, [local, global]);
+        assert_eq!(scopes, [7, 0]);
+        assert_eq!(flags, [temporary, unknown]);
+    }
+
+    #[test]
     fn preserves_non_zero_ipv6_scope_id() {
         let addr = "fe80::1".parse::<Ipv6Addr>().unwrap();
         assert_eq!(resolve_ipv6_scope_id(&addr, Some(9), 3), 9);
@@ -307,7 +404,8 @@ mod tests {
 
     #[test]
     fn ipv6_addr_flags_aligned_with_addrs() {
-        let ifaces = super::unix_interfaces();
+        let mut ifaces = Vec::new();
+        super::unix_interfaces(&mut ifaces);
         for iface in &ifaces {
             assert_eq!(
                 iface.ipv6.len(),
@@ -325,16 +423,27 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_vendor = "apple"))]
-mod apple_stats_tests {
+#[cfg(all(
+    test,
+    any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    )
+))]
+mod link_stats_tests {
     use super::unix_interfaces_inner;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{mem::zeroed, ptr};
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
     // The first field allows the fake freeifaddrs to recover the owned fixture.
     #[repr(C)]
     struct Fixture {
-        entries: [libc::ifaddrs; 3],
-        addresses: [libc::sockaddr_storage; 3],
+        entries: [libc::ifaddrs; 4],
+        addresses: [libc::sockaddr_storage; 4],
         data: libc::if_data,
     }
 
@@ -345,9 +454,9 @@ mod apple_stats_tests {
         fixture.data.ifi_ibytes = 123;
         fixture.data.ifi_obytes = 0;
         let families = if link_first {
-            [libc::AF_LINK, libc::AF_INET, libc::AF_INET6]
+            [libc::AF_LINK, libc::AF_INET, libc::AF_INET, libc::AF_INET6]
         } else {
-            [libc::AF_INET, libc::AF_INET6, libc::AF_LINK]
+            [libc::AF_INET, libc::AF_INET, libc::AF_INET6, libc::AF_LINK]
         };
         for (i, family) in families.into_iter().enumerate() {
             fixture.addresses[i].ss_family = family as _;
@@ -356,7 +465,13 @@ mod apple_stats_tests {
                 libc::AF_INET => size_of::<libc::sockaddr_in>(),
                 _ => size_of::<libc::sockaddr_in6>(),
             } as _;
-            fixture.entries[i].ifa_name = c"netdev-test".as_ptr().cast_mut();
+            // Interleave a second interface whose link data is unavailable.
+            let name = if i == 1 {
+                c"netdev-other"
+            } else {
+                c"netdev-test"
+            };
+            fixture.entries[i].ifa_name = name.as_ptr().cast_mut();
             fixture.entries[i].ifa_addr = ptr::from_mut(&mut fixture.addresses[i]).cast();
             if family == libc::AF_LINK {
                 fixture.entries[i].ifa_data = ptr::from_mut(&mut fixture.data).cast();
@@ -378,14 +493,32 @@ mod apple_stats_tests {
     }
 
     unsafe extern "C" fn free_list(addrs: *mut libc::ifaddrs) {
+        RELEASES.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: make_list transferred the box via its first field.
         drop(unsafe { Box::from_raw(addrs.cast::<Fixture>()) });
     }
 
     #[test]
     fn enumeration_preserves_link_stats_in_both_address_orders() {
+        // Four native records produce only two rows, even with the link record last.
+        let mut ifaces = Vec::with_capacity(2);
+        let storage = (ifaces.as_ptr(), ifaces.capacity());
         for get_list in [link_first, link_last] {
-            let ifaces = unix_interfaces_inner(get_list, free_list);
-            assert_eq!(ifaces.len(), 1);
+            ifaces.clear();
+            let before = RELEASES.load(Ordering::Relaxed);
+            // SAFETY: Both callbacks transfer a Fixture owned by free_list.
+            unsafe { unix_interfaces_inner(&mut ifaces, get_list, free_list) };
+            assert_eq!(RELEASES.load(Ordering::Relaxed), before + 1);
+            assert_eq!((ifaces.as_ptr(), ifaces.capacity()), storage);
+            assert_eq!(ifaces.len(), 2);
+            assert_eq!(ifaces[0].name, "netdev-test");
+            assert_eq!(ifaces[0].ipv4.len(), 1);
+            assert_eq!(ifaces[0].ipv6.len(), 1);
+            assert_eq!(ifaces[0].ipv6_scope_ids, [0]);
+            assert_eq!(ifaces[0].ipv6_addr_flags.len(), 1);
+            assert_eq!(ifaces[1].name, "netdev-other");
+            assert!(ifaces[1].stats.is_none());
+            assert!(ifaces[1].mtu.is_none());
             assert_eq!(ifaces[0].if_type, crate::prelude::InterfaceType::Ethernet);
             assert_eq!(ifaces[0].mtu, Some(1500));
             let stats = ifaces[0].stats.as_ref().unwrap();

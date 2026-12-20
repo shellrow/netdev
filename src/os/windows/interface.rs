@@ -22,7 +22,7 @@ use std::ffi::CStr;
 #[cfg(feature = "gateway")]
 use crate::net::device::NetworkDevice;
 #[cfg(feature = "gateway")]
-use crate::net::ip::get_local_ipaddr;
+use crate::net::ip::local_ip_addr;
 use std::mem::MaybeUninit;
 #[cfg(feature = "gateway")]
 use std::net::Ipv4Addr;
@@ -230,215 +230,337 @@ pub(super) struct Adapters(Vec<MaybeUninit<IP_ADAPTER_ADDRESSES_LH>>);
 
 impl Adapters {
     pub(super) fn read(flags: u32) -> Option<Self> {
-        // Keep the allocation aligned for the adapter structures and their linked data.
-        let element_size = std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>();
-        let mut mem = vec![
-            MaybeUninit::<IP_ADAPTER_ADDRESSES_LH>::uninit();
-            15000usize.div_ceil(element_size)
-        ];
-        let mut retries = 3;
-        loop {
-            let mut dwsize = (mem.len() * element_size) as u32;
-            let ret_val = unsafe {
+        let buffer = Self::read_buffer(|buffer, size| {
+            // SAFETY: The slice provides aligned, writable storage of the advertised size.
+            // Windows owns no pointers into it after this synchronous call returns.
+            unsafe {
                 GetAdaptersAddresses(
                     AF_UNSPEC as u32,
                     flags,
                     std::ptr::null_mut(),
-                    mem.as_mut_ptr().cast(),
-                    &mut dwsize,
+                    buffer.as_mut_ptr().cast(),
+                    size,
                 )
-            };
-            match ret_val {
-                NO_ERROR => return Some(Self(mem)),
-                ERROR_BUFFER_OVERFLOW if retries > 0 => {
-                    mem.resize_with(
-                        (dwsize as usize).div_ceil(element_size),
-                        MaybeUninit::uninit,
-                    );
-                    retries -= 1;
-                }
+            }
+        })?;
+        // Only the native success path supplies an initialized linked list.
+        Some(Self(buffer))
+    }
+
+    fn read_buffer(
+        mut read: impl FnMut(&mut [MaybeUninit<IP_ADAPTER_ADDRESSES_LH>], &mut u32) -> u32,
+    ) -> Option<Vec<MaybeUninit<IP_ADAPTER_ADDRESSES_LH>>> {
+        let element_size = size_of::<IP_ADAPTER_ADDRESSES_LH>() as u32;
+        let mut size = 15_000u32;
+        let mut buffer = Vec::new();
+        // The initial call may be followed by at most three retries.
+        for _ in 0..=3 {
+            // Round to whole aligned records before allocating. The byte count
+            // passed to GetAdaptersAddresses must still fit in a ULONG.
+            size = size.checked_next_multiple_of(element_size)?;
+            let elements = (size / element_size) as usize;
+            buffer
+                .try_reserve(elements.saturating_sub(buffer.len()))
+                .ok()?;
+            buffer.resize_with(elements, MaybeUninit::uninit);
+            match read(&mut buffer, &mut size) {
+                NO_ERROR if size >= element_size => return Some(buffer),
+                ERROR_BUFFER_OVERFLOW if size != 0 => continue,
                 _ => return None,
             }
         }
+        None
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &IP_ADAPTER_ADDRESSES_LH> {
-        // The API links records within this allocation, which lives for the iterator's borrow.
-        let first = unsafe { self.0.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>().as_ref() };
+        // SAFETY: Successful acquisition initializes the first record and every non-null
+        // Next pointer in this buffer. The iterator cannot outlive the allocation.
+        let first = self
+            .0
+            .first()
+            .map(|entry| unsafe { entry.assume_init_ref() });
         std::iter::successors(first, |adapter| unsafe { adapter.Next.as_ref() })
     }
 }
 
-pub fn interfaces() -> Vec<Interface> {
+fn adapter_index(adapter: &IP_ADAPTER_ADDRESSES_LH) -> u32 {
+    // SAFETY: The adapter header contains the length and IPv4 interface index.
+    match unsafe { adapter.Anonymous1.Anonymous.IfIndex } {
+        0 => adapter.Ipv6IfIndex,
+        index => index,
+    }
+}
+
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
     #[cfg(feature = "gateway")]
     let flags = GAA_FLAG_INCLUDE_GATEWAYS;
     #[cfg(not(feature = "gateway"))]
     let flags = 0;
-    let Some(adapters) = Adapters::read(flags) else {
-        return Vec::new();
-    };
+    if let Some(adapters) = Adapters::read(flags) {
+        fill_from_adapters(ifaces, &adapters);
+    }
+}
+
+fn fill_from_adapters(ifaces: &mut Vec<Interface>, adapters: &Adapters) {
     #[cfg(feature = "gateway")]
-    let local_ip = get_local_ipaddr();
-    adapters
-        .iter()
-        .filter_map(|cur| {
-            let if_type = InterfaceType::try_from(cur.IfType).ok()?;
-            // Index
-            let index = {
-                let anon1 = cur.Anonymous1;
-                let anon = unsafe { &anon1.Anonymous };
-                if anon.IfIndex == 0 {
-                    cur.Ipv6IfIndex
-                } else {
-                    anon.IfIndex
-                }
-            };
-            // Flags and Status
-            let mut flags: u32 = 0;
-            if cur.OperStatus == NET_IF_OPER_STATUS_UP {
-                flags |= flags::IFF_UP;
-            }
-            match if_type {
-                InterfaceType::Ethernet
-                | InterfaceType::TokenRing
-                | InterfaceType::Wireless80211
-                | InterfaceType::HighPerformanceSerialBus => {
-                    flags |= flags::IFF_BROADCAST | flags::IFF_MULTICAST;
-                }
-                InterfaceType::Ppp | InterfaceType::Tunnel => {
-                    flags |= flags::IFF_POINTOPOINT | flags::IFF_MULTICAST;
-                }
-                InterfaceType::Loopback => {
-                    flags |= flags::IFF_LOOPBACK | flags::IFF_MULTICAST;
-                }
-                InterfaceType::Atm => {
-                    flags |= flags::IFF_BROADCAST | flags::IFF_POINTOPOINT | flags::IFF_MULTICAST;
-                }
-                _ => {}
-            }
+    let local_ip = local_ip_addr();
 
-            let oper_state = super::state::from_status(cur.OperStatus);
-
-            // Name
-            if cur.AdapterName.is_null() {
-                return None;
+    // Keep the native buffer alive and push only successfully converted rows.
+    for cur in adapters.iter() {
+        let Ok(if_type) = InterfaceType::try_from(cur.IfType) else {
+            continue;
+        };
+        let index = adapter_index(cur);
+        // Flags and Status
+        let mut flags: u32 = 0;
+        if cur.OperStatus == NET_IF_OPER_STATUS_UP {
+            flags |= flags::IFF_UP;
+        }
+        match if_type {
+            InterfaceType::Ethernet
+            | InterfaceType::TokenRing
+            | InterfaceType::Wireless80211
+            | InterfaceType::HighPerformanceSerialBus => {
+                flags |= flags::IFF_BROADCAST | flags::IFF_MULTICAST;
             }
-            let adapter_name = unsafe { CStr::from_ptr(cur.AdapterName.cast()) }
-                .to_string_lossy()
-                .into_owned();
-            // MAC address
-            let mac_addr = if cur.PhysicalAddressLength == 6 {
-                Some(MacAddr::from_octets(
-                    cur.PhysicalAddress[..6].try_into().unwrap(),
-                ))
-            } else {
-                None
-            };
-            let mut ipv4_vec: Vec<Ipv4Net> = vec![];
-            let mut ipv6_vec: Vec<Ipv6Net> = vec![];
-            let mut ipv6_scope_id_vec: Vec<u32> = vec![];
-            let mut ipv6_flags_vec: Vec<Ipv6AddrFlags> = vec![];
-            // Enumerate all IPs
-            for cur_a in unsafe { linked_list_iter!(&cur.FirstUnicastAddress) } {
-                let (ip_addr, ipv6_scope_id) = unsafe { socket_address_to_ipaddr(&cur_a.Address) };
-
-                let prefix_len = cur_a.OnLinkPrefixLength;
-                match ip_addr {
-                    Some(IpAddr::V4(ipv4)) => match Ipv4Net::new(ipv4, prefix_len) {
-                        Ok(ipv4_net) => ipv4_vec.push(ipv4_net),
-                        Err(_) => {}
-                    },
-                    Some(IpAddr::V6(ipv6)) => match Ipv6Net::new(ipv6, prefix_len) {
-                        Ok(ipv6_net) => {
-                            ipv6_vec.push(ipv6_net);
-                            ipv6_scope_id_vec.push(ipv6_scope_id.unwrap());
-
-                            ipv6_flags_vec.push(Ipv6AddrFlags {
-                                deprecated: cur_a.DadState == IpDadStateDeprecated,
-                                tentative: cur_a.DadState == IpDadStateTentative,
-                                duplicated: cur_a.DadState == IpDadStateDuplicate,
-                                temporary: cur_a.SuffixOrigin == IpSuffixOriginRandom,
-                                permanent: false,
-                            });
-                        }
-                        Err(_) => {}
-                    },
-                    None => {}
-                }
+            InterfaceType::Ppp | InterfaceType::Tunnel => {
+                flags |= flags::IFF_POINTOPOINT | flags::IFF_MULTICAST;
             }
-            // Gateway
-            #[cfg(feature = "gateway")]
-            let gateway_addresses: Vec<ParsedSocketAddress> =
-                unsafe { linked_list_iter!(&cur.FirstGatewayAddress) }
-                    .filter_map(|cur_g| unsafe { parse_socket_address(&cur_g.Address) })
-                    .collect();
-            #[cfg(feature = "gateway")]
-            let mut gateway_candidates = GatewayCandidates::default();
-            #[cfg(feature = "gateway")]
-            if flags & flags::IFF_UP != 0 {
-                for gateway in gateway_addresses {
-                    let neighbor_mac = get_neighbor_mac(gateway.sockaddr, cur.Luid);
-                    match gateway.ip_addr {
-                        IpAddr::V4(ipv4) => {
-                            let mac = neighbor_mac.or_else(|| {
-                                ipv4_vec
-                                    .first()
-                                    .and_then(|source| get_mac_through_arp(source.addr(), ipv4))
-                            });
-                            gateway_candidates.add_ipv4(ipv4, mac);
-                        }
-                        IpAddr::V6(ipv6) => {
-                            gateway_candidates.add_ipv6(ipv6, neighbor_mac);
-                        }
+            InterfaceType::Loopback => {
+                flags |= flags::IFF_LOOPBACK | flags::IFF_MULTICAST;
+            }
+            InterfaceType::Atm => {
+                flags |= flags::IFF_BROADCAST | flags::IFF_POINTOPOINT | flags::IFF_MULTICAST;
+            }
+            _ => {}
+        }
+
+        let oper_state = super::state::from_status(cur.OperStatus);
+
+        // Name
+        if cur.AdapterName.is_null() {
+            continue;
+        }
+        // SAFETY: The adapter owns this NUL-terminated name for the duration of the read.
+        let adapter_name = unsafe { CStr::from_ptr(cur.AdapterName.cast()) }
+            .to_string_lossy()
+            .into_owned();
+        // MAC address
+        let mac_addr = if cur.PhysicalAddressLength == 6 {
+            Some(MacAddr::from_octets(
+                cur.PhysicalAddress[..6].try_into().unwrap(),
+            ))
+        } else {
+            None
+        };
+        let mut ipv4_vec: Vec<Ipv4Net> = vec![];
+        let mut ipv6_vec: Vec<Ipv6Net> = vec![];
+        let mut ipv6_scope_id_vec: Vec<u32> = vec![];
+        let mut ipv6_flags_vec: Vec<Ipv6AddrFlags> = vec![];
+        // Enumerate all IPs
+        for cur_a in unsafe { linked_list_iter!(&cur.FirstUnicastAddress) } {
+            let (ip_addr, ipv6_scope_id) = unsafe { socket_address_to_ipaddr(&cur_a.Address) };
+
+            let prefix_len = cur_a.OnLinkPrefixLength;
+            match ip_addr {
+                Some(IpAddr::V4(ipv4)) => match Ipv4Net::new(ipv4, prefix_len) {
+                    Ok(ipv4_net) => ipv4_vec.push(ipv4_net),
+                    Err(_) => {}
+                },
+                Some(IpAddr::V6(ipv6)) => match Ipv6Net::new(ipv6, prefix_len) {
+                    Ok(ipv6_net) => {
+                        ipv6_vec.push(ipv6_net);
+                        ipv6_scope_id_vec.push(ipv6_scope_id.unwrap());
+
+                        ipv6_flags_vec.push(Ipv6AddrFlags {
+                            deprecated: cur_a.DadState == IpDadStateDeprecated,
+                            tentative: cur_a.DadState == IpDadStateTentative,
+                            duplicated: cur_a.DadState == IpDadStateDuplicate,
+                            temporary: cur_a.SuffixOrigin == IpSuffixOriginRandom,
+                            permanent: false,
+                        });
+                    }
+                    Err(_) => {}
+                },
+                None => {}
+            }
+        }
+        // Gateway
+        #[cfg(feature = "gateway")]
+        let gateway_addresses: Vec<ParsedSocketAddress> =
+            unsafe { linked_list_iter!(&cur.FirstGatewayAddress) }
+                .filter_map(|cur_g| unsafe { parse_socket_address(&cur_g.Address) })
+                .collect();
+        #[cfg(feature = "gateway")]
+        let mut gateway_candidates = GatewayCandidates::default();
+        #[cfg(feature = "gateway")]
+        if flags & flags::IFF_UP != 0 {
+            for gateway in gateway_addresses {
+                let neighbor_mac = get_neighbor_mac(gateway.sockaddr, cur.Luid);
+                match gateway.ip_addr {
+                    IpAddr::V4(ipv4) => {
+                        let mac = neighbor_mac.or_else(|| {
+                            ipv4_vec
+                                .first()
+                                .and_then(|source| get_mac_through_arp(source.addr(), ipv4))
+                        });
+                        gateway_candidates.add_ipv4(ipv4, mac);
+                    }
+                    IpAddr::V6(ipv6) => {
+                        gateway_candidates.add_ipv6(ipv6, neighbor_mac);
                     }
                 }
             }
+        }
+        #[cfg(feature = "gateway")]
+        let default_gateway = gateway_candidates.into_device();
+        // DNS Servers
+        #[cfg(feature = "gateway")]
+        let dns_servers: Vec<IpAddr> = unsafe { linked_list_iter!(&cur.FirstDnsServerAddress) }
+            .filter_map(|cur_d| unsafe { socket_address_to_ipaddr(&cur_d.Address).0 })
+            .collect();
+        #[cfg(feature = "gateway")]
+        let default: bool = match local_ip {
+            Some(IpAddr::V4(local_ipv4)) => ipv4_vec.iter().any(|x| x.addr() == local_ipv4),
+            Some(IpAddr::V6(local_ipv6)) => ipv6_vec.iter().any(|x| x.addr() == local_ipv6),
+            None => false,
+        };
+        let stats: Option<InterfaceStats> = super::stats::get_stats_from_index(index);
+        ifaces.push(Interface {
+            index,
+            name: adapter_name,
+            friendly_name: unsafe { from_wide_string(cur.FriendlyName) },
+            description: unsafe { from_wide_string(cur.Description) },
+            if_type,
+            mac_addr,
+            ipv4: ipv4_vec,
+            ipv6: ipv6_vec,
+            ipv6_scope_ids: ipv6_scope_id_vec,
+            ipv6_addr_flags: ipv6_flags_vec,
+            flags,
+            oper_state,
+            transmit_speed: sanitize_u64(cur.TransmitLinkSpeed),
+            receive_speed: sanitize_u64(cur.ReceiveLinkSpeed),
+            auto_negotiate: None,
+            dhcp_v4_enabled: Some(unsafe { cur.Anonymous2.Flags } & IP_ADAPTER_DHCP_ENABLED != 0),
+            dhcp_v6_enabled: None,
+            stats,
             #[cfg(feature = "gateway")]
-            let default_gateway = gateway_candidates.into_device();
-            // DNS Servers
+            gateway: default_gateway,
             #[cfg(feature = "gateway")]
-            let dns_servers: Vec<IpAddr> = unsafe { linked_list_iter!(&cur.FirstDnsServerAddress) }
-                .filter_map(|cur_d| unsafe { socket_address_to_ipaddr(&cur_d.Address).0 })
-                .collect();
+            dns_servers,
+            mtu: Some(cur.Mtu),
             #[cfg(feature = "gateway")]
-            let default: bool = match local_ip {
-                Some(IpAddr::V4(local_ipv4)) => ipv4_vec.iter().any(|x| x.addr() == local_ipv4),
-                Some(IpAddr::V6(local_ipv6)) => ipv6_vec.iter().any(|x| x.addr() == local_ipv6),
-                None => false,
-            };
-            let stats: Option<InterfaceStats> = super::stats::get_stats_from_index(index);
-            let interface: Interface = Interface {
-                index,
-                name: adapter_name,
-                friendly_name: unsafe { from_wide_string(cur.FriendlyName) },
-                description: unsafe { from_wide_string(cur.Description) },
-                if_type,
-                mac_addr,
-                ipv4: ipv4_vec,
-                ipv6: ipv6_vec,
-                ipv6_scope_ids: ipv6_scope_id_vec,
-                ipv6_addr_flags: ipv6_flags_vec,
-                flags,
-                oper_state,
-                transmit_speed: sanitize_u64(cur.TransmitLinkSpeed),
-                receive_speed: sanitize_u64(cur.ReceiveLinkSpeed),
-                auto_negotiate: None,
-                dhcp_v4_enabled: Some(
-                    unsafe { cur.Anonymous2.Flags } & IP_ADAPTER_DHCP_ENABLED != 0,
-                ),
-                dhcp_v6_enabled: None,
-                stats,
-                #[cfg(feature = "gateway")]
-                gateway: default_gateway,
-                #[cfg(feature = "gateway")]
-                dns_servers,
-                mtu: Some(cur.Mtu),
-                #[cfg(feature = "gateway")]
-                default,
-            };
-            Some(interface)
-        })
-        .collect()
+            default,
+        });
+    }
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+
+    #[test]
+    fn skips_unnamed_adapters_and_keeps_owned_rows_in_the_destination() {
+        let mut rows = Vec::with_capacity(2);
+        let storage = (rows.as_ptr(), rows.capacity());
+        {
+            let mut entries = vec![MaybeUninit::new(IP_ADAPTER_ADDRESSES_LH::default()); 3];
+            let base = entries.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            // SAFETY: All three entries are initialized. The allocation stays in
+            // place until conversion finishes, and both names are NUL-terminated.
+            unsafe {
+                (*base).AdapterName = c"first".as_ptr().cast_mut().cast();
+                (*base).Next = base.add(1);
+                (*base.add(1)).Next = base.add(2);
+                (*base.add(2)).AdapterName = c"last".as_ptr().cast_mut().cast();
+                (*base.add(2)).Ipv6IfIndex = 7;
+            }
+            fill_from_adapters(&mut rows, &Adapters(entries));
+        }
+        assert_eq!((rows.as_ptr(), rows.capacity()), storage);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "first");
+        assert_eq!(rows[1].name, "last");
+        assert_eq!(rows[1].index, 7);
+    }
+
+    #[test]
+    fn retries_with_aligned_storage_and_stops_after_three_retries() {
+        let mut calls = 0;
+        let result = Adapters::read_buffer(|buffer, size| {
+            calls += 1;
+            assert!(buffer.as_ptr().is_aligned());
+            assert_eq!(*size as usize, std::mem::size_of_val(buffer));
+            if calls == 1 {
+                *size = 32_001;
+                ERROR_BUFFER_OVERFLOW
+            } else {
+                assert!(*size >= 32_001);
+                buffer[0].write(IP_ADAPTER_ADDRESSES_LH::default());
+                NO_ERROR
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(Adapters(result.unwrap()).iter().count(), 1);
+
+        calls = 0;
+        assert!(
+            Adapters::read_buffer(|_, _| {
+                calls += 1;
+                ERROR_BUFFER_OVERFLOW
+            })
+            .is_none()
+        );
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn empty_and_failed_reads_produce_no_adapters() {
+        assert!(Adapters(Vec::new()).iter().next().is_none());
+        assert!(
+            Adapters::read_buffer(|_, _| windows_sys::Win32::Foundation::ERROR_NO_DATA).is_none()
+        );
+        for (status, reported_size) in [
+            (NO_ERROR, 0),
+            (ERROR_BUFFER_OVERFLOW, 0),
+            (ERROR_BUFFER_OVERFLOW, u32::MAX),
+        ] {
+            let mut calls = 0;
+            assert!(
+                Adapters::read_buffer(|_, size| {
+                    calls += 1;
+                    *size = reported_size;
+                    status
+                })
+                .is_none()
+            );
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn ipv6_only_adapter_uses_its_ipv6_index() {
+        let mut adapter = IP_ADAPTER_ADDRESSES_LH {
+            Ipv6IfIndex: 7,
+            ..Default::default()
+        };
+        assert_eq!(adapter_index(&adapter), 7);
+        adapter.Anonymous1.Anonymous.IfIndex = 9;
+        assert_eq!(adapter_index(&adapter), 9);
+    }
+
+    #[test]
+    fn rejects_missing_and_truncated_socket_addresses() {
+        let mut address = SOCKET_ADDRESS::default();
+        // SAFETY: Null pointers are rejected before any read.
+        assert!(unsafe { parse_socket_address(&address) }.is_none());
+        let mut family = AF_INET6;
+        address.lpSockaddr = std::ptr::from_mut(&mut family).cast();
+        address.iSockaddrLength = std::mem::size_of_val(&family) as i32;
+        // SAFETY: The only advertised bytes are the initialized address family.
+        assert!(unsafe { parse_socket_address(&address) }.is_none());
+    }
 }
 
 #[cfg(all(test, feature = "gateway"))]

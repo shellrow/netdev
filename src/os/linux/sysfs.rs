@@ -113,3 +113,16 @@ pub fn operstate(ifname: &str) -> OperState {
         .and_then(|s| s.parse::<OperState>().ok())
         .unwrap_or(OperState::Unknown)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_metadata_preserves_unknown_values() {
+        let name = "netdev-nonexistent-interface";
+        assert_eq!(get_interface_type(name), InterfaceType::Unknown);
+        assert_eq!(get_interface_speed(name), None);
+        assert_eq!(operstate(name), OperState::Unknown);
+    }
+}

@@ -1,56 +1,27 @@
-use libc::{AF_INET, SIOCGIFMTU, SOCK_DGRAM, c_char, c_int, close, ifreq, ioctl, socket};
-use std::ffi::CString;
-use std::mem;
-use std::os::unix::io::RawFd;
-use std::ptr;
+use libc::{AF_INET, SIOCGIFMTU, SOCK_DGRAM, ifreq, ioctl, socket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 pub(crate) fn get_mtu(name: &str) -> Option<u32> {
-    let c_interface = CString::new(name).ok()?;
-    // Create a socket for ioctl operations
-    let sock: RawFd = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
-    if sock < 0 {
-        eprintln!(
-            "Failed to create socket: {:?}",
-            std::io::Error::last_os_error()
-        );
+    // SAFETY: A zeroed ifreq is valid for SIOCGIFMTU and terminates the name.
+    let mut request: ifreq = unsafe { std::mem::zeroed() };
+    if name.len() >= request.ifr_name.len() || name.as_bytes().contains(&0) {
         return None;
     }
+    for (slot, byte) in request.ifr_name.iter_mut().zip(name.bytes()) {
+        *slot = byte as libc::c_char;
+    }
 
-    let mut ifr: ifreq = unsafe { mem::zeroed() };
-
-    // Set the interface name (must not exceed `IFNAMSIZ`)
-    // Ensure null termination
-    let bytes = c_interface.to_bytes_with_nul();
-    if bytes.len() > ifr.ifr_name.len() {
-        eprintln!("Interface name too long: {}", name);
-        unsafe { close(sock) };
+    // SAFETY: This socket call takes only integer arguments.
+    let fd = unsafe { socket(AF_INET, SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
         return None;
     }
-
-    unsafe {
-        ptr::copy_nonoverlapping(
-            bytes.as_ptr() as *const c_char,
-            ifr.ifr_name.as_mut_ptr(),
-            bytes.len(),
-        );
-    }
-
-    // Retrieve the MTU using ioctl
-    let ret: c_int = unsafe { ioctl(sock, SIOCGIFMTU as _, &mut ifr) };
-    if ret < 0 {
-        eprintln!(
-            "ioctl(SIOCGIFMTU) failed for {}: {:?}",
-            name,
-            std::io::Error::last_os_error()
-        );
-        unsafe { close(sock) };
+    // SAFETY: socket returned a new descriptor and ownership transfers exactly once.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: The descriptor is live and the request is writable for the entire call.
+    if unsafe { ioctl(socket.as_raw_fd(), SIOCGIFMTU as _, &mut request) } < 0 {
         return None;
     }
-
-    let mtu = unsafe { ifr.ifr_ifru.ifru_mtu } as u32;
-
-    // Close the socket
-    unsafe { close(sock) };
-
-    Some(mtu)
+    // SAFETY: A successful SIOCGIFMTU initializes the MTU member of the union.
+    Some(unsafe { request.ifr_ifru.ifru_mtu } as u32)
 }

@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Interface {
-    /// OS-assigned index of network interface. This is an integer which uniquely identifies the interface
-    /// on this machine.
+    /// OS interface index, or zero when unavailable.
+    ///
+    /// Several entries can share an index, and the OS can reuse indices after
+    /// network changes. Keep the selected entry when working with a snapshot.
     pub index: u32,
     /// System name of the interface.
     ///
@@ -76,12 +78,13 @@ pub struct Interface {
     /// expose link speed.
     ///
     /// On macOS, collecting Wi-Fi transmit speed through CoreWLAN requires the
-    /// `apple-wifi-extra` feature, which is disabled by default.
+    /// `macos-wifi-tx-rate` feature, which is disabled by default and may perform
+    /// synchronous IPC during discovery.
     pub transmit_speed: Option<u64>,
     /// Reported receive link speed in bits per second.
     ///
     /// Availability is platform- and driver-dependent. On macOS, CoreWLAN supplies
-    /// only transmit speed, so enabling `apple-wifi-extra` does not add receive speed.
+    /// only transmit speed, so enabling `macos-wifi-tx-rate` does not add receive speed.
     pub receive_speed: Option<u64>,
     /// Whether this interface was configured to auto-negotiate the link speed.
     ///
@@ -102,7 +105,7 @@ pub struct Interface {
     /// The counters are cumulative totals reported by the OS, typically since boot.
     /// See [`InterfaceStats`] for details.
     /// This field may be `None` when the current platform or adapter does not expose statistics.
-    /// Use `Interface::update_stats` to refresh the snapshot in place.
+    /// Use [`Interface::update_stats`] to refresh just the counters and timestamp.
     pub stats: Option<InterfaceStats>,
     /// Default gateway associated with this interface, when known.
     ///
@@ -125,17 +128,24 @@ pub struct Interface {
     pub mtu: Option<u32>,
     /// Whether this interface was identified as the default route.
     ///
-    /// This field is available only with the `gateway` feature.
+    /// This field is available only with the `gateway` feature. A fallback
+    /// [default interface](crate::default_interface) lookup can return an entry
+    /// with this flag unset.
     #[cfg(feature = "gateway")]
     pub default: bool,
 }
 
 impl Interface {
-    /// Returns the interface currently selected as the system default route.
+    /// Returns the [default interface](crate::default_interface) with the original string errors.
     #[cfg(feature = "gateway")]
+    #[deprecated(
+        since = "1.0.0",
+        note = "Use `netdev::default_interface()`, which returns `DefaultRouteError` on failure."
+    )]
     pub fn default() -> Result<Interface, String> {
-        super::resolve_default_interface(super::interfaces())
+        super::default_interface().map_err(crate::route::DefaultRouteError::into_legacy_message)
     }
+
     /// Returns an empty placeholder interface.
     pub fn dummy() -> Interface {
         Interface {
@@ -219,7 +229,8 @@ impl Interface {
     pub fn is_oper_up(&self) -> bool {
         self.oper_state == OperState::Up
     }
-    /// Refreshes `Interface::oper_state` from the operating system.
+    /// Refreshes the operational state by name. The cached flags are unchanged,
+    /// so [`Self::is_up`] and [`Self::is_oper_up`] can differ.
     pub fn update_oper_state(&mut self) {
         self.oper_state = super::state::operstate(&self.name);
     }
@@ -306,6 +317,9 @@ impl Interface {
     ///
     /// On supported platforms this updates the byte counters and timestamp with a new snapshot.
     /// Unavailable statistics replace the previous snapshot with `None`.
+    /// Windows looks up the current adapter by index. Unix targets with counter support
+    /// use the interface name. Either identifier may be reused after a network change.
+    /// On Android, `android-jni` requires an initialized `ndk-context`.
     pub fn update_stats(&mut self) -> std::io::Result<()> {
         crate::stats::counters::update_interface_stats(self)
     }

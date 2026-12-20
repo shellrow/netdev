@@ -1,0 +1,92 @@
+[
+  {
+    "index": 0,
+    "name": "",
+    "friendly_name": null,
+    "description": null,
+    "if_type": "Unknown",
+    "mac_addr": null,
+    "ipv4": [],
+    "ipv6": [],
+    "ipv6_scope_ids": [],
+    "ipv6_addr_flags": [],
+    "flags": 0,
+    "oper_state": "Unknown",
+    "transmit_speed": null,
+    "receive_speed": null,
+    "auto_negotiate": null,
+    "dhcp_v4_enabled": null,
+    "dhcp_v6_enabled": null,
+    "stats": null,
+    "gateway": null,
+    "dns_servers": [],
+    "mtu": null,
+    "default": false
+  },
+  {
+    "index": 7,
+    "name": "test0",
+    "friendly_name": "Example",
+    "description": null,
+    "if_type": {
+      "UnknownWithValue": 123456
+    },
+    "mac_addr": "02:00:00:00:00:ab",
+    "ipv4": [
+      "192.0.2.9/24"
+    ],
+    "ipv6": [
+      "fe80::9/64",
+      "2001:db8::9/64"
+    ],
+    "ipv6_scope_ids": [
+      7,
+      0
+    ],
+    "ipv6_addr_flags": [
+      {
+        "deprecated": false,
+        "temporary": true,
+        "tentative": false,
+        "duplicated": false,
+        "permanent": false
+      },
+      {
+        "deprecated": false,
+        "temporary": false,
+        "tentative": false,
+        "duplicated": false,
+        "permanent": false
+      }
+    ],
+    "flags": 0,
+    "oper_state": "LowerLayerDown",
+    "transmit_speed": 1000000000,
+    "receive_speed": null,
+    "auto_negotiate": false,
+    "dhcp_v4_enabled": true,
+    "dhcp_v6_enabled": null,
+    "stats": {
+      "rx_bytes": 8589934592,
+      "tx_bytes": 0,
+      "timestamp": {
+        "secs_since_epoch": 42,
+        "nanos_since_epoch": 100
+      }
+    },
+    "gateway": {
+      "mac_addr": "00:00:00:00:00:00",
+      "ipv4": [
+        "192.0.2.1"
+      ],
+      "ipv6": [
+        "fe80::1"
+      ]
+    },
+    "dns_servers": [
+      "2001:db8::53"
+    ],
+    "mtu": 1500,
+    "default": true
+  }
+]
