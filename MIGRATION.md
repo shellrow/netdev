@@ -157,6 +157,9 @@ check whether another dependency enables `android-jni`. See the
 - **macOS sandboxes.** As in 0.48.2, if both configuration reads fail and
   either is denied, netdev skips the SystemConfiguration fallback to avoid
   a crash. Display names, type information and DHCP settings may be missing.
+- **Interface types on Apple platforms, BSD and illumos.** Check stored
+  `InterfaceType::value()` codes for `BasicIsdn`, `Isdn`, `AsymmetricDsl`,
+  `RateAdaptDsl`, `SymmetricDsl`, `VeryHighSpeedDsl`, `IPOverAtm` and `Bridge`.
 - **Diagnostics.** Failed MTU lookups on Linux and Android and connector
   lookups on Windows no longer print to stderr. Check `Interface::mtu` for
   `None` and `is_connector_present()` for `false`.
