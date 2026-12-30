@@ -160,6 +160,8 @@ check whether another dependency enables `android-jni`. See the
 - **Interface types on Apple platforms, BSD and illumos.** Check stored
   `InterfaceType::value()` codes for `BasicIsdn`, `Isdn`, `AsymmetricDsl`,
   `RateAdaptDsl`, `SymmetricDsl`, `VeryHighSpeedDsl`, `IPOverAtm` and `Bridge`.
+- **Windows interface types.** The unmapped value `u32::MAX` now decodes to
+  `InterfaceType::Unknown`, whose `value()` is `1`.
 - **Diagnostics.** Failed MTU lookups on Linux and Android and connector
   lookups on Windows no longer print to stderr. Check `Interface::mtu` for
   `None` and `is_connector_present()` for `false`.
