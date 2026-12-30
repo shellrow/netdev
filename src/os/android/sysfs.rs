@@ -1,4 +1,5 @@
 use crate::interface::types::InterfaceType;
+use crate::os::linux::is_valid_sysfs_name;
 use std::convert::TryFrom;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,9 @@ fn is_wifi_interface(ifname: &str) -> bool {
 }
 
 pub fn get_interface_type(ifname: &str) -> Option<InterfaceType> {
+    if !is_valid_sysfs_name(ifname) {
+        return None;
+    }
     if is_wifi_interface(ifname) {
         return Some(InterfaceType::Wireless80211);
     }
@@ -39,6 +43,9 @@ pub fn get_interface_type(ifname: &str) -> Option<InterfaceType> {
 }
 
 pub fn get_interface_speed(ifname: &str) -> Option<u64> {
+    if !is_valid_sysfs_name(ifname) {
+        return None;
+    }
     let path = PathBuf::from("/sys/class/net").join(ifname).join("speed");
     let speed_mbps = read_trimmed(path)?.parse::<i64>().ok()?;
     if speed_mbps <= 0 {
@@ -46,4 +53,17 @@ pub fn get_interface_speed(ifname: &str) -> Option<u64> {
     }
 
     Some((speed_mbps as u64) * 1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_names_have_no_metadata() {
+        for name in ["lo/", "./lo", "wlan0\0"] {
+            assert_eq!(get_interface_type(name), None);
+            assert_eq!(get_interface_speed(name), None);
+        }
+    }
 }

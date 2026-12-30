@@ -20,3 +20,23 @@ pub mod procfs;
 pub mod state;
 #[cfg(not(target_os = "android"))]
 pub mod sysfs;
+
+/// A sysfs lookup requires a single, nonempty directory name.
+pub(crate) fn is_valid_sysfs_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_sysfs_name;
+
+    #[test]
+    fn sysfs_names_are_single_components() {
+        for name in ["", ".", "..", "/lo", "dev/lo", "lo/", "lo\0x"] {
+            assert!(!is_valid_sysfs_name(name), "{name:?}");
+        }
+        for name in ["lo", "eth0.12", "br-vm", "網0"] {
+            assert!(is_valid_sysfs_name(name), "{name:?}");
+        }
+    }
+}

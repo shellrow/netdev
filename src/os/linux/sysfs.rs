@@ -1,3 +1,4 @@
+use super::is_valid_sysfs_name;
 use crate::interface::state::OperState;
 use crate::interface::types::InterfaceType;
 use std::convert::TryFrom;
@@ -50,6 +51,9 @@ fn is_wwan_name(ifname: &str) -> bool {
 
 /// Check if the interface is a virtual interface.
 pub fn is_virtual_interface(ifname: &str) -> bool {
+    if !is_valid_sysfs_name(ifname) {
+        return true;
+    }
     let dev_link = PathBuf::from("/sys/class/net").join(ifname).join("device");
 
     // If device symlink is missing, it's likely virtual
@@ -67,6 +71,9 @@ pub fn is_virtual_interface(ifname: &str) -> bool {
 
 /// Get the interface type.
 pub fn get_interface_type(ifname: &str) -> InterfaceType {
+    if !is_valid_sysfs_name(ifname) {
+        return InterfaceType::Unknown;
+    }
     // Check for Wi-Fi first
     // Since some Wi-Fi interfaces may also be reported as Ethernet,
     // we prioritize Wi-Fi detection.
@@ -94,6 +101,9 @@ pub fn get_interface_type(ifname: &str) -> InterfaceType {
 
 /// Get the interface speed in bps (bits per second).
 pub fn get_interface_speed(ifname: &str) -> Option<u64> {
+    if !is_valid_sysfs_name(ifname) {
+        return None;
+    }
     let p = PathBuf::from("/sys/class/net").join(ifname).join("speed");
     let s = read_trimmed(p)?;
     let mbps: i64 = s.parse().ok()?;
@@ -106,6 +116,9 @@ pub fn get_interface_speed(ifname: &str) -> Option<u64> {
 
 /// Get the operational state of the interface.
 pub fn operstate(ifname: &str) -> OperState {
+    if !is_valid_sysfs_name(ifname) {
+        return OperState::Unknown;
+    }
     let p = PathBuf::from("/sys/class/net")
         .join(ifname)
         .join("operstate");
@@ -124,5 +137,15 @@ mod tests {
         assert_eq!(get_interface_type(name), InterfaceType::Unknown);
         assert_eq!(get_interface_speed(name), None);
         assert_eq!(operstate(name), OperState::Unknown);
+    }
+
+    #[test]
+    fn invalid_names_skip_metadata_and_type_heuristics() {
+        for name in ["lo/", "wwan0/", "rmnet\0"] {
+            assert_eq!(get_interface_type(name), InterfaceType::Unknown);
+            assert_eq!(get_interface_speed(name), None);
+            assert_eq!(operstate(name), OperState::Unknown);
+            assert!(is_virtual_interface(name));
+        }
     }
 }

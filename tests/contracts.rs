@@ -215,6 +215,17 @@ fn update_clears_unavailable_statistics() {
     assert_eq!(row, expected);
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn invalid_interface_names_clear_cached_statistics() {
+    for name in ["lo/", "./lo", "lo\0"] {
+        let mut row = sample();
+        row.name = name.into();
+        row.update_stats().unwrap();
+        assert!(row.stats.is_none(), "{name:?}");
+    }
+}
+
 #[test]
 fn interface_types_remain_exhaustive_and_preserve_unknown_codes() {
     use netdev::interface::types::InterfaceType::*;
