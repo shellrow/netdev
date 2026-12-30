@@ -350,10 +350,18 @@ pub(super) fn is_fd_exhausted(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE))
 }
 
+/// Whether reading a SystemConfiguration plist was refused, as in a sandbox
+/// (such as Nix's build sandbox on macOS). Such a process typically cannot
+/// read the ICU data that `SCNetworkInterfaceGetLocalizedDisplayName`
+/// needs either, and that call then crashes inside CoreFoundation.
+pub(super) fn is_refused(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        SCInterface, is_fd_exhausted, load_sc_preferences_plist_map,
+        SCInterface, is_fd_exhausted, is_refused, load_sc_preferences_plist_map,
         map_ipv4_config_method_to_dhcp_v4, map_ipv6_config_method_to_dhcp_v6, resolve_plist_reads,
     };
     use std::{collections::HashMap, io::Error};
@@ -364,6 +372,26 @@ mod tests {
         assert!(is_fd_exhausted(&Error::from_raw_os_error(libc::ENFILE)));
         assert!(!is_fd_exhausted(&Error::from_raw_os_error(libc::ENOENT)));
         assert!(!is_fd_exhausted(&Error::other("other")));
+    }
+
+    #[test]
+    fn detects_refused_reads() {
+        assert!(is_refused(&Error::from_raw_os_error(libc::EPERM)));
+        assert!(is_refused(&Error::from_raw_os_error(libc::EACCES)));
+        assert!(!is_refused(&Error::from_raw_os_error(libc::ENOENT)));
+        assert!(!is_refused(&Error::other("other")));
+    }
+
+    #[test]
+    fn preserves_a_refused_interfaces_read() {
+        for preferences in [
+            Ok(HashMap::new()),
+            Err(Error::from_raw_os_error(libc::EPERM)),
+        ] {
+            let err = resolve_plist_reads(preferences, Err(Error::from_raw_os_error(libc::EPERM)))
+                .unwrap_err();
+            assert!(is_refused(&err));
+        }
     }
 
     #[test]
