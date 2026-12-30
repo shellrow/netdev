@@ -1,31 +1,12 @@
 use crate::interface::types::InterfaceType;
+#[cfg(feature = "gateway")]
+use crate::net::device::NetworkDevice;
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
 #[cfg(feature = "gateway")]
 use crate::os::unix::route::{attach_gateways, mark_default};
 use crate::{interface::interface::Interface, os::unix::interface::unix_interfaces};
 #[cfg(feature = "gateway")]
-use crate::{net::device::NetworkDevice, net::mac::MacAddr};
-#[cfg(feature = "gateway")]
 use std::net::IpAddr;
-
-#[cfg(feature = "gateway")]
-fn merge_gateway(base: &mut NetworkDevice, supplement: &NetworkDevice) {
-    if base.mac_addr == MacAddr::zero() && supplement.mac_addr != MacAddr::zero() {
-        base.mac_addr = supplement.mac_addr;
-    }
-
-    for ip in &supplement.ipv4 {
-        if !base.ipv4.contains(ip) {
-            base.ipv4.push(*ip);
-        }
-    }
-
-    for ip in &supplement.ipv6 {
-        if !base.ipv6.contains(ip) {
-            base.ipv6.push(*ip);
-        }
-    }
-}
 
 #[cfg(feature = "gateway")]
 fn apply_default_path(
@@ -35,15 +16,37 @@ fn apply_default_path(
     system_dns: impl FnOnce() -> Vec<IpAddr>,
 ) {
     let path = path.filter(|snapshot| snapshot.satisfied);
-    let path_index = path.and_then(|snapshot| snapshot.first_non_loopback_interface_index());
+    let mut links = path
+        .into_iter()
+        .flat_map(|snapshot| &snapshot.interfaces)
+        .filter(|link| link.if_type != InterfaceType::Loopback);
+    let first = links.next();
+    let path_index = first.map(|link| link.index);
     let Some(iface) = mark_default(ifaces, source, path_index, system_dns) else {
         return;
     };
-    if let Some(gateways) = path.and_then(|snapshot| snapshot.gateways.as_ref()) {
-        merge_gateway(
-            iface.gateway.get_or_insert_with(NetworkDevice::new),
-            gateways,
-        );
+
+    // Network.framework lists gateways for the whole path, without per-link ownership.
+    let (Some(path), Some(link)) = (path, first) else {
+        return;
+    };
+    if links.next().is_some() || link.index == 0 || link.index != iface.index {
+        return;
+    }
+    // The OS can reuse an index between the interface and path snapshots.
+    if !link.bsd_name.is_empty() && !iface.name.is_empty() && link.bsd_name != iface.name {
+        return;
+    }
+    for gateway in &path.gateways {
+        let Some(ip) = gateway.ip_for(iface.index) else {
+            continue;
+        };
+        let device = iface.gateway.get_or_insert_with(NetworkDevice::new);
+        match ip {
+            IpAddr::V4(v4) if !device.ipv4.contains(&v4) => device.ipv4.push(v4),
+            IpAddr::V6(v6) if !device.ipv6.contains(&v6) => device.ipv6.push(v6),
+            _ => {}
+        }
     }
 }
 
@@ -95,11 +98,23 @@ pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
 #[cfg(all(test, feature = "gateway"))]
 mod tests {
     use super::*;
-    use crate::os::ios::network::{NWInterface, NWPathSnapshot};
+    use crate::MacAddr;
+    use crate::os::ios::network::{NWInterface, NWPathSnapshot, PathGateway};
+
+    fn gateway(ip: &str, scope_id: u32) -> PathGateway {
+        PathGateway {
+            ip: ip.parse().unwrap(),
+            scope_id,
+        }
+    }
+
+    fn expected_gateway() -> NetworkDevice {
+        let mut device = NetworkDevice::new();
+        device.ipv6.push("fe80::1".parse().unwrap());
+        device
+    }
 
     fn path() -> NWPathSnapshot {
-        let mut gateway = NetworkDevice::new();
-        gateway.ipv6.push("fe80::1".parse().unwrap());
         NWPathSnapshot {
             satisfied: true,
             interfaces: vec![NWInterface {
@@ -107,8 +122,143 @@ mod tests {
                 bsd_name: "en0".into(),
                 if_type: InterfaceType::Ethernet,
             }],
-            gateways: Some(gateway),
+            gateways: vec![gateway("fe80::1", 0)],
         }
+    }
+
+    fn source_row(index: u32, name: &str) -> Interface {
+        let mut row = Interface::dummy();
+        row.index = index;
+        row.name = name.into();
+        row.ipv4.push("192.0.2.2/24".parse().unwrap());
+        row
+    }
+
+    #[test]
+    fn source_tunnel_skips_an_unrelated_gateway() {
+        let path = path();
+        let mut rows = [Interface::dummy(), source_row(42, "utun0")];
+        rows[0].index = 7;
+        rows[0].name = "en0".into();
+        let dns: IpAddr = "192.0.2.53".parse().unwrap();
+        let source = "192.0.2.2".parse().unwrap();
+        apply_default_path(&mut rows, Some(source), Some(&path), || vec![dns]);
+
+        assert!(!rows[0].default && rows[0].gateway.is_none() && rows[0].dns_servers.is_empty());
+        assert!(rows[1].default);
+        assert_eq!(rows[1].dns_servers, [dns]);
+        assert!(rows[1].gateway.is_none());
+    }
+
+    #[test]
+    fn an_unidentified_or_reused_path_index_preserves_the_native_gateway() {
+        let mut native = NetworkDevice::new();
+        native.ipv4.push("192.0.2.1".parse().unwrap());
+        for (path_index, index, name) in [
+            (Some(7), 42, "utun0"),
+            (Some(7), 7, "utun0"),
+            (Some(0), 0, "en0"),
+            (None, 7, "en0"),
+        ] {
+            let mut path = path();
+            if let Some(path_index) = path_index {
+                path.interfaces[0].index = path_index;
+            } else {
+                path.interfaces.clear();
+            }
+            let mut rows = [source_row(index, name)];
+            rows[0].gateway = Some(native.clone());
+            let source = "192.0.2.2".parse().unwrap();
+            apply_default_path(&mut rows, Some(source), Some(&path), Vec::new);
+            assert!(rows[0].default);
+            assert_eq!(rows[0].gateway.as_ref(), Some(&native), "{name} / {index}");
+        }
+    }
+
+    #[test]
+    fn multiple_links_supply_a_fallback_index_but_no_per_link_gateways() {
+        let mut path = path();
+        path.interfaces.push(NWInterface {
+            index: 42,
+            bsd_name: "utun0".into(),
+            if_type: InterfaceType::Tunnel,
+        });
+        for source in [None, Some("192.0.2.2".parse().unwrap())] {
+            let mut rows = [Interface::dummy(), source_row(42, "utun0")];
+            rows[0].index = 7;
+            rows[0].name = "en0".into();
+            apply_default_path(&mut rows, source, Some(&path), Vec::new);
+            assert_eq!(rows[0].default, source.is_none());
+            assert_eq!(rows[1].default, source.is_some());
+            assert!(rows.iter().all(|row| row.gateway.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_matching_path_supplements_the_native_gateway_once() {
+        let mut path = path();
+        path.interfaces.insert(
+            0,
+            NWInterface {
+                index: 1,
+                bsd_name: "lo0".into(),
+                if_type: InterfaceType::Loopback,
+            },
+        );
+        let mut native = NetworkDevice::new();
+        native.mac_addr = MacAddr::from_octets([2, 0, 0, 0, 0, 1]);
+        native.ipv4.push("192.0.2.1".parse().unwrap());
+        path.gateways.push(gateway("192.0.2.1", 0));
+        let mut rows = [source_row(7, "en0")];
+        rows[0].gateway = Some(native.clone());
+        let source = "192.0.2.2".parse().unwrap();
+        apply_default_path(&mut rows, Some(source), Some(&path), Vec::new);
+        native.ipv6.push("fe80::1".parse().unwrap());
+        assert_eq!(rows[0].gateway.as_ref(), Some(&native));
+    }
+
+    #[test]
+    fn scoped_and_native_ipv6_gateways_are_the_same_router() {
+        let mut path = path();
+        path.gateways = vec![gateway("fe80:7::1", 7)];
+        let native = expected_gateway();
+        let mut rows = [source_row(7, "en0")];
+        rows[0].gateway = Some(native.clone());
+        apply_default_path(&mut rows, None, Some(&path), Vec::new);
+        assert_eq!(rows[0].gateway, Some(native));
+    }
+
+    #[test]
+    fn a_gateway_scoped_to_another_link_is_ignored() {
+        let mut path = path();
+        path.gateways = vec![
+            gateway("fe80:8::1", 0),
+            gateway("fe80::1", 8),
+            gateway("fe80:8::1", 7),
+            gateway("fe80:7::1", 8),
+        ];
+        let mut rows = [source_row(7, "en0")];
+        apply_default_path(&mut rows, None, Some(&path), Vec::new);
+        assert!(rows[0].default);
+        assert!(rows[0].gateway.is_none());
+    }
+
+    #[test]
+    fn path_gateways_deduplicate_after_scope_validation() {
+        let mut path = path();
+        path.gateways = vec![
+            gateway("fe80:8::2", 8),
+            gateway("fe80:7::1", 0),
+            gateway("fe80::1", 7),
+            gateway("fe80::1", 0),
+            gateway("fe80:7::2", 7),
+            gateway("2001:db8::1", 0),
+        ];
+        let mut rows = [source_row(7, "en0")];
+        apply_default_path(&mut rows, None, Some(&path), Vec::new);
+        let expected = ["fe80::1", "fe80::2", "2001:db8::1"]
+            .map(|ip| ip.parse::<std::net::Ipv6Addr>().unwrap());
+        assert_eq!(rows[0].gateway.as_ref().unwrap().ipv6, expected);
     }
 
     #[test]
@@ -128,7 +278,7 @@ mod tests {
         apply_default_path(&mut rows, Some(source), Some(&path), || vec![dns]);
         assert!(!rows[0].default && rows[0].gateway.is_none() && rows[0].dns_servers.is_empty());
         assert!(rows[1].default);
-        assert_eq!(rows[1].gateway, path.gateways);
+        assert_eq!(rows[1].gateway, Some(expected_gateway()));
         assert_eq!(rows[1].dns_servers, [dns]);
     }
 
@@ -142,9 +292,14 @@ mod tests {
             panic!("unexpected DNS lookup")
         });
         assert!(!rows[0].default && rows[0].gateway.is_none());
+        let mut sourced = [source_row(7, "en0")];
+        let source = "192.0.2.2".parse().unwrap();
+        apply_default_path(&mut sourced, Some(source), Some(&path), Vec::new);
+        assert!(sourced[0].default && sourced[0].gateway.is_none());
+
         path.satisfied = true;
         apply_default_path(&mut rows, None, Some(&path), Vec::new);
         assert!(rows[0].default);
-        assert_eq!(rows[0].gateway, path.gateways);
+        assert_eq!(rows[0].gateway, Some(expected_gateway()));
     }
 }

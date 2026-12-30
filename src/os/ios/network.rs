@@ -17,7 +17,7 @@ use dispatch2::{
 
 use crate::interface::types::InterfaceType;
 #[cfg(feature = "gateway")]
-use crate::net::device::NetworkDevice;
+use crate::os::darwin::route::normalize_scoped_v6;
 
 #[derive(Debug, Clone)]
 pub(crate) struct NWInterface {
@@ -27,13 +27,40 @@ pub(crate) struct NWInterface {
     pub index: u32,
 }
 
+#[cfg(feature = "gateway")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PathGateway {
+    pub ip: IpAddr,
+    pub scope_id: u32,
+}
+
+#[cfg(feature = "gateway")]
+impl PathGateway {
+    pub fn ip_for(&self, index: u32) -> Option<IpAddr> {
+        if self.scope_id != 0 && self.scope_id != index {
+            return None;
+        }
+        if let IpAddr::V6(ip) = self.ip
+            && ip.is_unicast_link_local()
+        {
+            // Darwin can encode the zone in both sin6_scope_id and the address.
+            let embedded = u32::from(ip.segments()[1]);
+            if embedded != 0 && embedded != index {
+                return None;
+            }
+            return Some(IpAddr::V6(normalize_scoped_v6(ip)));
+        }
+        Some(self.ip)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NWPathSnapshot {
     pub interfaces: Vec<NWInterface>,
     #[cfg(feature = "gateway")]
     pub satisfied: bool,
     #[cfg(feature = "gateway")]
-    pub gateways: Option<NetworkDevice>,
+    pub gateways: Vec<PathGateway>,
 }
 
 impl NWPathSnapshot {
@@ -43,17 +70,6 @@ impl NWPathSnapshot {
             map.insert(iface.bsd_name.clone(), iface.clone());
         }
         map
-    }
-
-    #[cfg(feature = "gateway")]
-    pub fn first_non_loopback_interface_index(&self) -> Option<u32> {
-        if !self.satisfied {
-            return None;
-        }
-        self.interfaces
-            .iter()
-            .find(|iface| iface.if_type != InterfaceType::Loopback)
-            .map(|iface| iface.index)
     }
 }
 
@@ -102,7 +118,7 @@ fn map_interface_type(value: libc::c_uint) -> InterfaceType {
 }
 
 #[cfg(feature = "gateway")]
-fn parse_gateway_ip(endpoint: nw_endpoint_t) -> Option<IpAddr> {
+fn parse_gateway(endpoint: nw_endpoint_t) -> Option<PathGateway> {
     if endpoint.is_null() {
         return None;
     }
@@ -111,8 +127,12 @@ fn parse_gateway_ip(endpoint: nw_endpoint_t) -> Option<IpAddr> {
         return None;
     }
     // The endpoint owns the address for the duration of the enumeration callback.
-    unsafe { crate::os::unix::sockaddr::SockaddrRef::from_raw(addr, (*addr).sa_len.into()) }
-        .map(|address| address.to_ip())
+    unsafe { crate::os::unix::sockaddr::SockaddrRef::from_raw(addr, (*addr).sa_len.into()) }.map(
+        |address| PathGateway {
+            ip: address.to_ip(),
+            scope_id: address.to_ipv6_scope().unwrap_or(0),
+        },
+    )
 }
 
 fn collect_path_snapshot(path: nw_path_t) -> NWPathSnapshot {
@@ -162,24 +182,12 @@ fn collect_path_snapshot(path: nw_path_t) -> NWPathSnapshot {
     {
         // nw_path_status_satisfied in Network/path.h.
         snapshot.satisfied = unsafe { nw_path_get_status(path) } == 1;
-        let gateways: Arc<Mutex<NetworkDevice>> = Arc::new(Mutex::new(NetworkDevice::new()));
+        let gateways = Arc::new(Mutex::new(Vec::new()));
         let gateways_ref = Arc::clone(&gateways);
         type GatewayEnumBlock = dyn Fn(*mut c_void) -> u8 + 'static;
         let gateway_block: RcBlock<GatewayEnumBlock> = RcBlock::new(move |endpoint_ptr| -> u8 {
-            if let Some(ip) = parse_gateway_ip(endpoint_ptr as nw_endpoint_t) {
-                let mut gateway = gateways_ref.lock().unwrap();
-                match ip {
-                    IpAddr::V4(ipv4) => {
-                        if !gateway.ipv4.contains(&ipv4) {
-                            gateway.ipv4.push(ipv4);
-                        }
-                    }
-                    IpAddr::V6(ipv6) => {
-                        if !gateway.ipv6.contains(&ipv6) {
-                            gateway.ipv6.push(ipv6);
-                        }
-                    }
-                }
+            if let Some(gateway) = parse_gateway(endpoint_ptr as nw_endpoint_t) {
+                gateways_ref.lock().unwrap().push(gateway);
             }
 
             1
@@ -191,10 +199,7 @@ fn collect_path_snapshot(path: nw_path_t) -> NWPathSnapshot {
                 RcBlock::<GatewayEnumBlock>::as_ptr(&gateway_block) as *mut c_void,
             );
         }
-        let gateway = gateways.lock().unwrap();
-        if !gateway.ipv4.is_empty() || !gateway.ipv6.is_empty() {
-            snapshot.gateways = Some(gateway.clone());
-        }
+        snapshot.gateways = std::mem::take(&mut *gateways.lock().unwrap());
     }
     snapshot
 }
