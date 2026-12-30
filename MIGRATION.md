@@ -149,6 +149,11 @@ check whether another dependency enables `android-jni`. See the
 - **Source addresses.** A fallback can select an interface whose `default`
   flag is false. The fixed UDP probe in `local_ip_addr()` can follow a
   different route, particularly on Linux.
+- **iOS and tvOS.** netdev now uses gateways from Network.framework only
+  when the path has a single non-loopback interface that matches the selected
+  interface. If no other gateway is known, `default_gateway()` can return
+  `GatewayUnavailable`. Link-local IPv6 gateways with and without an embedded
+  scope ID now appear once on the matching interface.
 - **macOS sandboxes.** As in 0.48.2, if both configuration reads fail and
   either is denied, netdev skips the SystemConfiguration fallback to avoid
   a crash. Display names, type information and DHCP settings may be missing.
