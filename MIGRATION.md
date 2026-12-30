@@ -157,6 +157,9 @@ check whether another dependency enables `android-jni`. See the
 - **macOS sandboxes.** As in 0.48.2, if both configuration reads fail and
   either is denied, netdev skips the SystemConfiguration fallback to avoid
   a crash. Display names, type information and DHCP settings may be missing.
+- **Linux DHCP.** When systemd leaves the DHCP status unknown and matching
+  NetworkManager profiles disagree, netdev now returns `None` for the
+  affected IP version.
 - **Interface types on Apple platforms, BSD and illumos.** Check stored
   `InterfaceType::value()` codes for `BasicIsdn`, `Isdn`, `AsymmetricDsl`,
   `RateAdaptDsl`, `SymmetricDsl`, `VeryHighSpeedDsl`, `IPOverAtm` and `Bridge`.

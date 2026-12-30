@@ -1,3 +1,4 @@
+use super::dhcp::DhcpLookup;
 use super::netlink;
 use crate::interface::interface::Interface;
 use crate::os::linux::netlink_data::fill_from_netlink;
@@ -38,12 +39,13 @@ pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
     };
 
     // Fill other info
+    let mut dhcp_lookup = DhcpLookup::default();
     for iface in ifaces.iter_mut() {
         iface.if_type = super::sysfs::get_interface_type(&iface.name);
         let if_speed = super::sysfs::get_interface_speed(&iface.name);
         iface.transmit_speed = if_speed;
         iface.receive_speed = if_speed;
-        let dhcp = super::dhcp::dhcp_state(&iface.name, iface.index);
+        let dhcp = dhcp_lookup.get(&iface.name, iface.index);
         iface.dhcp_v4_enabled = dhcp.v4;
         iface.dhcp_v6_enabled = dhcp.v6;
         iface.oper_state = super::sysfs::operstate(&iface.name);
