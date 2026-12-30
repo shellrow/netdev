@@ -194,13 +194,10 @@ impl InterfaceType {
             _ => u32::MAX,
         }
     }
-    /// Returns the native numeric type identifier for the current target platform.
+    /// Returns the interface's `ifType` code or `u32::MAX` for unmapped variants.
     ///
-    /// For variants that have no direct mapping on the current platform, this method returns
-    /// `u32::MAX`.
-    // These are the IANA-standard SNMP ifType numbers (RFC1573,
-    // iana.org/assignments/smi-numbers), not a BSD-specific scheme, so illumos' own
-    // <net/if_types.h> uses the same values for the entries below.
+    /// The mapping follows [IANAifType-MIB](https://www.iana.org/assignments/ianaiftype-mib/ianaiftype-mib).
+    /// The operating system may report only a subset of these codes.
     #[cfg(any(
         target_vendor = "apple",
         target_os = "openbsd",
@@ -210,23 +207,28 @@ impl InterfaceType {
     ))]
     pub fn value(&self) -> u32 {
         match *self {
-            InterfaceType::Ethernet => 0x6,
-            InterfaceType::TokenRing => 0x9,
-            InterfaceType::Fddi => 0xf,
-            InterfaceType::Isdn => 0x14,
-            InterfaceType::PrimaryIsdn => 0x15,
-            InterfaceType::Ppp => 0x17,
-            InterfaceType::Loopback => 0x18,
-            InterfaceType::Ethernet3Megabit => 0x1a,
-            InterfaceType::Slip => 0x1c,
-            InterfaceType::Atm => 0x25,
-            InterfaceType::GenericModem => 0x30,
-            InterfaceType::Wireless80211 => 0x47,
-            InterfaceType::AsymmetricDsl => 0x95,
-            InterfaceType::RateAdaptDsl => 0x96,
-            InterfaceType::SymmetricDsl => 0x97,
-            InterfaceType::IPOverAtm => 0x31,
-            InterfaceType::HighPerformanceSerialBus => 0x90,
+            InterfaceType::Ethernet => 6,
+            InterfaceType::TokenRing => 9,
+            InterfaceType::Fddi => 15,
+            InterfaceType::BasicIsdn => 20,
+            InterfaceType::PrimaryIsdn => 21,
+            InterfaceType::Ppp => 23,
+            InterfaceType::Loopback => 24,
+            InterfaceType::Ethernet3Megabit => 26,
+            InterfaceType::Slip => 28,
+            InterfaceType::Atm => 37,
+            InterfaceType::GenericModem => 48,
+            InterfaceType::Isdn => 63,
+            InterfaceType::Wireless80211 => 71,
+            InterfaceType::AsymmetricDsl => 94,
+            InterfaceType::RateAdaptDsl => 95,
+            InterfaceType::SymmetricDsl => 96,
+            #[cfg(any(target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+            InterfaceType::VeryHighSpeedDsl => 97,
+            InterfaceType::IPOverAtm => 114,
+            InterfaceType::HighPerformanceSerialBus => 144,
+            #[cfg(not(target_os = "illumos"))]
+            InterfaceType::Bridge => 209,
             InterfaceType::UnknownWithValue(v) => v,
             _ => u32::MAX,
         }
@@ -316,6 +318,7 @@ impl TryFrom<u32> for InterfaceType {
             x if x == InterfaceType::Wwanpp.value() => Ok(InterfaceType::Wwanpp),
             x if x == InterfaceType::Wwanpp2.value() => Ok(InterfaceType::Wwanpp2),
             x if x == InterfaceType::Can.value() => Ok(InterfaceType::Can),
+            x if x == InterfaceType::Bridge.value() => Ok(InterfaceType::Bridge),
             _ => Ok(InterfaceType::UnknownWithValue(v)),
         }
     }

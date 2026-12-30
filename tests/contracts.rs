@@ -259,6 +259,64 @@ fn interface_types_remain_exhaustive_and_preserve_unknown_codes() {
     assert_eq!(kind.value(), 123456);
 }
 
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "illumos"
+))]
+mod if_type_codes {
+    use super::InterfaceType;
+    use InterfaceType::*;
+
+    #[test]
+    fn maps_known_codes_in_both_directions() {
+        for (code, kind) in [
+            (20, BasicIsdn),
+            (21, PrimaryIsdn),
+            (63, Isdn),
+            (94, AsymmetricDsl),
+            (95, RateAdaptDsl),
+            (96, SymmetricDsl),
+            #[cfg(any(target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+            (97, VeryHighSpeedDsl),
+            (114, IPOverAtm),
+            #[cfg(not(target_os = "illumos"))]
+            (209, Bridge),
+        ] {
+            assert_eq!(InterfaceType::try_from(code), Ok(kind), "ifType {code}");
+            assert_eq!(kind.value(), code, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn preserves_unrecognized_codes() {
+        for code in [49, 149, 150, 151] {
+            assert_eq!(InterfaceType::try_from(code), Ok(UnknownWithValue(code)));
+            assert_eq!(UnknownWithValue(code).value(), code);
+        }
+    }
+
+    #[test]
+    fn unmapped_types_keep_the_sentinel() {
+        assert_eq!(Unknown.value(), u32::MAX);
+        assert_eq!(PeerToPeerWireless.value(), u32::MAX);
+        assert_eq!(InterfaceType::try_from(u32::MAX), Ok(Unknown));
+
+        #[cfg(any(target_vendor = "apple", target_os = "illumos"))]
+        {
+            assert_eq!(VeryHighSpeedDsl.value(), u32::MAX);
+            assert_eq!(InterfaceType::try_from(97), Ok(UnknownWithValue(97)));
+        }
+        #[cfg(target_os = "illumos")]
+        {
+            assert_eq!(Bridge.value(), u32::MAX);
+            assert_eq!(InterfaceType::try_from(209), Ok(UnknownWithValue(209)));
+        }
+    }
+}
+
 #[test]
 fn operational_states_remain_exhaustive_and_round_trip() {
     use netdev::interface::state::OperState::*;
