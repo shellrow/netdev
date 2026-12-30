@@ -1,5 +1,7 @@
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
-use crate::os::macos::sc::{get_sc_interface_map, is_fd_exhausted, read_sc_plist_interface_map};
+use crate::os::macos::sc::{
+    get_sc_interface_map, read_sc_plist_interface_map, should_skip_sc_fallback,
+};
 #[cfg(feature = "macos-wifi-tx-rate")]
 use crate::os::macos::wifi::get_wifi_transmit_rate;
 #[cfg(feature = "gateway")]
@@ -17,11 +19,7 @@ pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
 
     let if_extra_map: HashMap<String, SCInterface> = match read_sc_plist_interface_map() {
         Ok(map) => map,
-        // With no free file descriptors, SystemConfiguration cannot map its
-        // preferences and SCNetworkInterfaceGetLocalizedDisplayName crashes
-        // inside CoreFoundation. Return the interfaces without SC metadata.
-        Err(err) if is_fd_exhausted(&err) => HashMap::new(),
-        // Fallback to SCNetworkInterfaceCopyAll ...
+        Err(err) if should_skip_sc_fallback(&err) => HashMap::new(),
         Err(_) => get_sc_interface_map(),
     };
 
