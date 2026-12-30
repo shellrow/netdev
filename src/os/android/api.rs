@@ -90,6 +90,9 @@ fn populate_traffic_stats(
 ) {
     for iface in ifaces {
         let if_name = &iface.name;
+        if !crate::os::linux::is_valid_sysfs_name(if_name) {
+            continue;
+        }
         if let Some(stats) = get_traffic_stats(env, if_name) {
             extras.entry(if_name.clone()).or_default().stats = Some(stats);
         }
