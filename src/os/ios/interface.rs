@@ -3,7 +3,7 @@ use crate::interface::types::InterfaceType;
 use crate::net::device::NetworkDevice;
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
 #[cfg(feature = "gateway")]
-use crate::os::unix::route::{attach_gateways, mark_default};
+use crate::os::unix::route::{attach_gateways, mark_default, path_name_matches};
 use crate::{interface::interface::Interface, os::unix::interface::unix_interfaces};
 #[cfg(feature = "gateway")]
 use std::net::IpAddr;
@@ -21,8 +21,8 @@ fn apply_default_path(
         .flat_map(|snapshot| &snapshot.interfaces)
         .filter(|link| link.if_type != InterfaceType::Loopback);
     let first = links.next();
-    let path_index = first.map(|link| link.index);
-    let Some(iface) = mark_default(ifaces, source, path_index, system_dns) else {
+    let path_hint = first.map(|link| (link.index, link.bsd_name.as_str()));
+    let Some(iface) = mark_default(ifaces, source, path_hint, system_dns) else {
         return;
     };
 
@@ -30,11 +30,11 @@ fn apply_default_path(
     let (Some(path), Some(link)) = (path, first) else {
         return;
     };
-    if links.next().is_some() || link.index == 0 || link.index != iface.index {
-        return;
-    }
-    // The OS can reuse an index between the interface and path snapshots.
-    if !link.bsd_name.is_empty() && !iface.name.is_empty() && link.bsd_name != iface.name {
+    if links.next().is_some()
+        || link.index == 0
+        || link.index != iface.index
+        || !path_name_matches(iface, &link.bsd_name)
+    {
         return;
     }
     for gateway in &path.gateways {
@@ -172,6 +172,37 @@ mod tests {
             apply_default_path(&mut rows, Some(source), Some(&path), Vec::new);
             assert!(rows[0].default);
             assert_eq!(rows[0].gateway.as_ref(), Some(&native), "{name} / {index}");
+        }
+    }
+
+    #[test]
+    fn a_reused_path_index_cannot_select_an_unrelated_default() {
+        let path = path();
+        let mut row = source_row(7, "utun0");
+        let mut native = NetworkDevice::new();
+        native.ipv4.push("192.0.2.1".parse().unwrap());
+        row.gateway = Some(native);
+
+        for source in [None, Some("198.51.100.2".parse().unwrap())] {
+            let mut rows = [row.clone()];
+            apply_default_path(&mut rows, source, Some(&path), || {
+                panic!("unexpected DNS lookup for {source:?}")
+            });
+            assert_eq!(rows[0], row);
+        }
+    }
+
+    #[test]
+    fn a_missing_name_keeps_the_unique_index_fallback() {
+        for (path_name, row_name) in [("", "en0"), ("en0", "")] {
+            let mut path = path();
+            path.interfaces[0].bsd_name = path_name.into();
+            let mut rows = [source_row(7, row_name)];
+            let dns: IpAddr = "192.0.2.53".parse().unwrap();
+            apply_default_path(&mut rows, None, Some(&path), || vec![dns]);
+            assert!(rows[0].default);
+            assert_eq!(rows[0].dns_servers, [dns]);
+            assert_eq!(rows[0].gateway, Some(expected_gateway()));
         }
     }
 

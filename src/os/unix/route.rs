@@ -47,17 +47,25 @@ pub(crate) fn attach_gateways<T>(
     }
 }
 
+/// An index can be reused between snapshots. Compare names when both are known.
+pub(crate) fn path_name_matches(iface: &Interface, name: &str) -> bool {
+    name.is_empty() || iface.name.is_empty() || iface.name == name
+}
+
 /// Source selection takes precedence over a native path hint. Only query system
 /// DNS when the selected row has no per-interface resolvers.
-pub(crate) fn mark_default(
-    ifaces: &mut [Interface],
+pub(crate) fn mark_default<'a>(
+    ifaces: &'a mut [Interface],
     source: Option<IpAddr>,
-    path_index: Option<u32>,
+    path_hint: Option<(u32, &str)>,
     system_dns: impl FnOnce() -> Vec<IpAddr>,
-) -> Option<&mut Interface> {
+) -> Option<&'a mut Interface> {
     let pos = source
         .and_then(|ip| default_interface_position(ifaces, ip))
-        .or_else(|| path_index.and_then(|index| unique_position(ifaces, index)))?;
+        .or_else(|| {
+            let (index, name) = path_hint?;
+            unique_position(ifaces, index).filter(|&pos| path_name_matches(&ifaces[pos], name))
+        })?;
     let iface = &mut ifaces[pos];
     iface.default = true;
     if iface.dns_servers.is_empty() {
@@ -106,11 +114,13 @@ mod tests {
                 rows[1].ipv4.push("192.0.2.11/24".parse().unwrap());
                 rows[0].ipv6.push("2001:db8::10/64".parse().unwrap());
                 rows[1].ipv6.push("2001:db8::11/64".parse().unwrap());
-                let selected =
-                    mark_default(&mut rows, Some(source.parse().unwrap()), Some(8), || {
-                        vec![dns]
-                    })
-                    .unwrap();
+                let selected = mark_default(
+                    &mut rows,
+                    Some(source.parse().unwrap()),
+                    Some((8, "c")),
+                    || vec![dns],
+                )
+                .unwrap();
                 assert_eq!(selected.name, "b");
                 assert!(selected.default);
                 assert_eq!(selected.dns_servers, [dns]);
@@ -129,7 +139,13 @@ mod tests {
     #[test]
     fn path_fallback_requires_one_known_interface() {
         let mut rows = [row(0, "unknown"), row(7, "a"), row(7, "b"), row(8, "c")];
-        for hint in [None, Some(0), Some(7), Some(99)] {
+        for hint in [
+            None,
+            Some((0, "unknown")),
+            Some((7, "a")),
+            Some((99, "c")),
+            Some((8, "other")),
+        ] {
             assert!(
                 mark_default(&mut rows, None, hint, || panic!("unexpected DNS lookup")).is_none()
             );
@@ -137,7 +153,8 @@ mod tests {
         assert!(rows.iter().all(|iface| !iface.default));
         let unmatched = "192.0.2.9".parse().unwrap();
         let dns: IpAddr = "192.0.2.53".parse().unwrap();
-        let selected = mark_default(&mut rows, Some(unmatched), Some(8), || vec![dns]).unwrap();
+        let selected =
+            mark_default(&mut rows, Some(unmatched), Some((8, "c")), || vec![dns]).unwrap();
         assert_eq!(selected.name, "c");
         assert!(selected.default);
         assert_eq!(selected.dns_servers, [dns]);
