@@ -434,8 +434,8 @@ mod tests {
 ))]
 mod link_stats_tests {
     use super::unix_interfaces_inner;
+    use std::mem::zeroed;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::{mem::zeroed, ptr};
 
     static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
@@ -472,15 +472,24 @@ mod link_stats_tests {
                 c"netdev-test"
             };
             fixture.entries[i].ifa_name = name.as_ptr().cast_mut();
-            fixture.entries[i].ifa_addr = ptr::from_mut(&mut fixture.addresses[i]).cast();
-            if family == libc::AF_LINK {
-                fixture.entries[i].ifa_data = ptr::from_mut(&mut fixture.data).cast();
-            }
-            if i + 1 < fixture.entries.len() {
-                fixture.entries[i].ifa_next = &mut fixture.entries[i + 1];
-            }
         }
-        unsafe { *out = Box::into_raw(fixture).cast() };
+
+        // Build the links after transferring ownership so they remain valid until free_list.
+        let raw = Box::into_raw(fixture);
+        // SAFETY: raw is the only handle to this allocation. Each pointer targets
+        // a distinct field and free_list recovers the box from the first entry.
+        unsafe {
+            for (i, family) in families.into_iter().enumerate() {
+                (*raw).entries[i].ifa_addr = (&raw mut (*raw).addresses[i]).cast();
+                if family == libc::AF_LINK {
+                    (*raw).entries[i].ifa_data = (&raw mut (*raw).data).cast();
+                }
+                if i + 1 < families.len() {
+                    (*raw).entries[i].ifa_next = &raw mut (*raw).entries[i + 1];
+                }
+            }
+            *out = raw.cast();
+        }
         0
     }
 
