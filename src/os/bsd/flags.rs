@@ -1,5 +1,6 @@
 use crate::interface::interface::Interface;
 
+/// Estimates whether the interface is physical from its status and link flags.
 pub fn is_physical_interface(interface: &Interface) -> bool {
     interface.is_up() && interface.is_running() && !interface.is_tun() && !interface.is_loopback()
 }
@@ -10,6 +11,7 @@ pub fn is_physical_interface(interface: &Interface) -> bool {
     target_os = "openbsd",
     target_os = "netbsd"
 ))]
+/// Queries the current interface flags by name using `SIOCGIFFLAGS`.
 pub fn get_interface_flags(if_name: &str) -> std::io::Result<u32> {
     use libc::{AF_INET, SOCK_DGRAM, c_char, ioctl, socket};
     use std::mem;

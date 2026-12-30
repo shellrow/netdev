@@ -1,7 +1,7 @@
 [crates-badge]: https://img.shields.io/crates/v/netdev.svg
 [crates-url]: https://crates.io/crates/netdev
 [license-badge]: https://img.shields.io/crates/l/netdev.svg
-[examples-url]: examples/
+[examples-url]: https://github.com/shellrow/netdev/tree/main/examples
 [doc-url]: https://docs.rs/netdev/latest/netdev/
 
 # netdev [![Crates.io][crates-badge]][crates-url] ![License][license-badge]
@@ -37,7 +37,7 @@ netdev = "1"
 ```
 
 For more details, see the [examples][examples-url] or the [API documentation][doc-url].
-Upgrading from 0.x? See the [migration guide](MIGRATION.md).
+Upgrading from 0.x? See the [migration guide](https://github.com/shellrow/netdev/blob/main/MIGRATION.md).
 
 ## Cargo features
 
@@ -51,15 +51,17 @@ Upgrading from 0.x? See the [migration guide](MIGRATION.md).
 
 ## Platform notes
 
-Discovery is synchronous. Available metadata depends on the OS, driver and permissions.
+Discovery finishes before `interfaces()` returns. An empty result can also mean
+discovery failed. Available metadata depends on the OS, driver and permissions.
 
 - **Linux** considers more-specific routes when selecting the default interface.
 - **Windows** may send ARP requests with `gateway` enabled.
 - **Android** requires an initialized `ndk-context` when using `android-jni`.
   Without it, discovery or counter refresh can abort the process. Some metadata
   requires `ACCESS_NETWORK_STATE` or `ACCESS_WIFI_STATE`.
-- **macOS** Xcode targets may need to link `SystemConfiguration.framework`.
-  Byte counters wrap at 4 GiB on macOS, iOS and tvOS.
+- **macOS** apps built with Xcode may need to link `SystemConfiguration.framework`.
+  Sandboxed apps may lack display names and DHCP settings.
+- **macOS, iOS and tvOS** report 32-bit byte counters that wrap at 4 GiB.
 - **iOS and tvOS** may wait up to 800 ms for a network path update.
   The prebuilt `aarch64-apple-tvos` target requires Rust 1.95 or later.
 - **illumos** supports default-interface lookup but lacks traffic counters,

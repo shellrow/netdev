@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// Cross-platform classification of a network interface.
 ///
-/// The variants normalize platform-specific type identifiers.
+/// The numeric mapping depends on the target. Some variants have no native
+/// identifier, and a number alone may not preserve the classification inferred
+/// during discovery. Avoid using [`Self::value`] as a portable identifier.
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum InterfaceType {

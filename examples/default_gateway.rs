@@ -1,5 +1,3 @@
-// This example shows how to get the default gateway and its properties.
-
 fn main() {
     match netdev::default_gateway() {
         Ok(gateway) => {

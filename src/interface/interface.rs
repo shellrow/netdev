@@ -12,10 +12,12 @@ use crate::net::device::NetworkDevice;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-/// A network interface.
+/// A snapshot of a network interface.
 ///
-/// Values are collected from platform-specific system APIs.
-/// Some metadata is optional.
+/// Missing fields and empty address lists can reflect platform limits,
+/// permissions or a failed lookup.
+/// The `global_*` and `has_global_*` methods classify address ranges without
+/// checking connectivity or whether an address is unicast.
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Interface {
@@ -29,90 +31,45 @@ pub struct Interface {
     /// On Unix-like systems this is usually a BSD or kernel name such as `eth0`, `en0`, or
     /// `wlan0`. On Windows this is the adapter name GUID string.
     pub name: String,
-    /// Human-readable interface name, when the platform provides one.
-    ///
-    /// Examples include `Wi-Fi` or `Ethernet` on Windows and display names on macOS.
-    /// This field is commonly `None` on Linux, Android, iOS, tvOS, and BSD systems.
+    /// Display name, such as `Wi-Fi` on Windows or macOS.
     pub friendly_name: Option<String>,
-    /// Adapter description, when the platform provides one.
-    ///
-    /// On Windows this is usually the adapter model or driver description.
-    /// This field is generally `None` on non-Windows platforms.
+    /// Adapter description, typically the Windows model or driver name.
     pub description: Option<String>,
-    /// Interface classification.
-    ///
-    /// The value is derived from platform-specific type identifiers and may be
-    /// `InterfaceType::Unknown` when the OS does not expose a recognizable type.
+    /// Interface type inferred from platform identifiers and metadata.
     pub if_type: InterfaceType,
-    /// Link-layer address of the interface, when available.
-    ///
-    /// This field may be `None` for interfaces without a MAC address, for virtual interfaces,
-    /// or on platforms that do not expose the address through the available APIs.
+    /// Link-layer address, if the interface has one and the OS exposes it.
     pub mac_addr: Option<MacAddr>,
-    /// IPv4 addresses assigned to the interface, including prefix length.
-    ///
-    /// The vector is empty when the interface has no IPv4 addresses or when they could not be read.
+    /// Assigned IPv4 addresses with prefix lengths.
     pub ipv4: Vec<Ipv4Net>,
-    /// IPv6 addresses assigned to the interface, including prefix length.
-    ///
-    /// The vector is empty when the interface has no IPv6 addresses or when they could not be read.
+    /// Assigned IPv6 addresses with prefix lengths.
     pub ipv6: Vec<Ipv6Net>,
-    /// IPv6 scope IDs aligned with entries in `Interface::ipv6`.
-    ///
-    /// Scope IDs are primarily relevant for link-local IPv6 addresses and may also be called
-    /// zone indexes. A value can be `0` when no scope is needed or when the platform did not
-    /// provide one.
+    /// Scope IDs in the same order as [`Self::ipv6`].
+    /// Zero means the scope is unnecessary or unknown.
     pub ipv6_scope_ids: Vec<u32>,
-    /// Per-address IPv6 flags, aligned with entries in `Interface::ipv6`.
+    /// Address flags in the same order as [`Self::ipv6`].
     pub ipv6_addr_flags: Vec<Ipv6AddrFlags>,
-    /// Raw interface flags.
-    ///
-    /// Bit meanings are platform-specific.
+    /// Platform-specific flags. Windows derives these from adapter properties.
     pub flags: u32,
     /// Operational state at the time the interface snapshot was collected.
     pub oper_state: OperState,
     /// Transmit link speed in bits per second.
     ///
-    /// This field is usually available on Linux, Android, BSD, Apple targets, and Windows.
-    /// It may be `None` for virtual adapters, unsupported drivers, or platforms that do not
-    /// expose link speed.
-    ///
-    /// On macOS, collecting Wi-Fi transmit speed through CoreWLAN requires the
-    /// `macos-wifi-tx-rate` feature, which is disabled by default and may perform
-    /// synchronous IPC during discovery.
+    /// On macOS, `macos-wifi-tx-rate` enables synchronous CoreWLAN queries for Wi-Fi.
     pub transmit_speed: Option<u64>,
-    /// Reported receive link speed in bits per second.
-    ///
-    /// Availability is platform- and driver-dependent. On macOS, CoreWLAN supplies
-    /// only transmit speed, so enabling `macos-wifi-tx-rate` does not add receive speed.
+    /// Receive link speed in bits per second. CoreWLAN only reports transmit speed.
     pub receive_speed: Option<u64>,
-    /// Whether this interface was configured to auto-negotiate the link speed.
-    ///
-    /// It may be `None` if reading this information has not been implemented for a specific OS.
+    /// Whether link speed negotiation is automatic, if known.
     pub auto_negotiate: Option<bool>,
-    /// Whether this interface is configured to use DHCP for IPv4.
-    ///
-    /// This may be `None` if reading this information is not available on the
-    /// current platform, not implemented, or not applicable to the interface.
+    /// Whether DHCP is enabled for IPv4, if known.
     pub dhcp_v4_enabled: Option<bool>,
-    /// Whether this interface is configured to use DHCP for IPv6.
-    ///
-    /// This may be `None` if reading this information is not available on the
-    /// current platform, not implemented, or not applicable to the interface.
+    /// Whether DHCP is enabled for IPv6, if known.
     pub dhcp_v6_enabled: Option<bool>,
-    /// Traffic counters captured when the interface snapshot was collected.
-    ///
-    /// The counters are cumulative totals reported by the OS, typically since boot.
-    /// See [`InterfaceStats`] for details.
-    /// This field may be `None` when the current platform or adapter does not expose statistics.
-    /// Use [`Interface::update_stats`] to refresh just the counters and timestamp.
+    /// Traffic counters at discovery time. Use [`Self::update_stats`] to refresh them.
     pub stats: Option<InterfaceStats>,
     /// Default gateway associated with this interface, when known.
     ///
-    /// This field is available only with the `gateway` feature. It may be `None` when the
-    /// interface has no gateway addresses or when the platform cannot obtain gateway
-    /// information. If the gateway addresses are known but the link-layer address cannot be
-    /// resolved, the device contains a zero MAC address.
+    /// With the `gateway` feature, a known gateway can have an all-zero MAC
+    /// address when link-layer resolution fails.
     #[cfg(feature = "gateway")]
     pub gateway: Option<NetworkDevice>,
     /// DNS resolver addresses associated with this interface.
@@ -122,9 +79,7 @@ pub struct Interface {
     /// interface and may include local stub resolver addresses.
     #[cfg(feature = "gateway")]
     pub dns_servers: Vec<IpAddr>,
-    /// Maximum transmission unit in bytes, when available.
-    ///
-    /// This field may be `None` when the platform API does not provide the MTU or the lookup fails.
+    /// Maximum transmission unit in bytes, if known.
     pub mtu: Option<u32>,
     /// Whether this interface was identified as the default route.
     ///
@@ -203,13 +158,13 @@ impl Interface {
     pub fn is_tun(&self) -> bool {
         self.is_up() && self.is_point_to_point() && !self.is_broadcast() && !self.is_loopback()
     }
-    /// Returns `true` when the platform reports the interface as able to pass traffic.
-    ///
-    /// The exact definition depends on the operating system.
+    /// Checks `IFF_RUNNING` on Unix and [`Self::is_up`] on Windows.
     pub fn is_running(&self) -> bool {
         super::flags::is_running(self)
     }
-    /// Returns `true` when the interface appears to be backed by physical hardware.
+    /// Estimates whether the interface is backed by physical hardware.
+    ///
+    /// Missing MAC addresses count as all-zero addresses and yield `false`.
     pub fn is_physical(&self) -> bool {
         use crate::net::db::oui;
 
@@ -316,7 +271,8 @@ impl Interface {
     /// Refreshes `Interface::stats` for this interface.
     ///
     /// On supported platforms this updates the byte counters and timestamp with a new snapshot.
-    /// Unavailable statistics replace the previous snapshot with `None`.
+    /// If counters are unavailable, this can return `Ok(())` and clear [`Self::stats`].
+    /// Check the field before calculating a delta.
     /// Windows looks up the current adapter by index. Unix targets with counter support
     /// use the interface name. Either identifier may be reused after a network change.
     /// On Android, `android-jni` requires an initialized `ndk-context`.

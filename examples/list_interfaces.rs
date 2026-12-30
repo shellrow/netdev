@@ -1,5 +1,3 @@
-// This example shows all interfaces and their properties.
-
 fn main() {
     for interface in netdev::interfaces() {
         println!("Interface:");
@@ -25,7 +23,6 @@ fn main() {
         }
         println!("\tIPv4: {:?}", interface.ipv4);
 
-        // Print IPv6 addresses with scope ID and per-address flags
         for (i, ipv6) in interface.ipv6.iter().enumerate() {
             let scope_id = interface.ipv6_scope_ids.get(i).copied().unwrap_or(0);
             let flags = interface

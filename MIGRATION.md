@@ -88,8 +88,8 @@ fn main() {
 
 For repeated samples, call `netdev::interfaces_into(&mut rows)`. It drops
 the previous entries and reuses the vector's allocation if the new entries
-fit. If discovery finds no interfaces or fails entirely, the vector is empty. Individual
-fields can still allocate. Use `rows.retain(|row| row.is_up())` to filter in place.
+fit. An empty or failed discovery clears the vector. Individual fields can
+still allocate. Use `rows.retain(|row| row.is_up())` to filter in place.
 
 ### Handle default-route errors
 
@@ -122,7 +122,8 @@ functions preserve.
 
 ## Rename Cargo features
 
-Default capabilities are unchanged. Cargo uses the new names for defaults.
+Default capabilities are unchanged. Cargo now enables the new feature names
+by default. The old names still work when enabled explicitly.
 You can update explicit feature lists, workspace dependencies, forwarded
 features and CI commands independently.
 
@@ -148,6 +149,9 @@ check whether another dependency enables `android-jni`. See the
 - **Source addresses.** A fallback can select an interface whose `default`
   flag is false. The fixed UDP probe in `local_ip_addr()` can follow a
   different route, particularly on Linux.
+- **macOS sandboxes.** As in 0.48.2, if both configuration reads fail and
+  either is denied, netdev skips the SystemConfiguration fallback to avoid
+  a crash. Display names, type information and DHCP settings may be missing.
 - **Diagnostics.** Failed MTU lookups on Linux and Android and connector
   lookups on Windows no longer print to stderr. Check `Interface::mtu` for
   `None` and `is_connector_present()` for `false`.
@@ -158,7 +162,7 @@ check whether another dependency enables `android-jni`. See the
 
 ## Earlier 0.x versions
 
-Use 0.48.1 as a checkpoint before moving to 1.0.
+If you prefer a staged upgrade, update to 0.48.2 first.
 
 - **0.30** — Import `Interface`, `NetworkDevice` and `MacAddr` from the crate
   root and `InterfaceType` from `netdev::interface::types`. Review address

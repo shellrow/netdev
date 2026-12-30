@@ -1,8 +1,12 @@
 pub mod flags;
+/// Interface snapshots and their properties.
 pub mod interface;
 pub mod ipv6_addr_flags;
+/// Platform support for the maximum transmission unit in [`Interface::mtu`](crate::Interface::mtu).
 pub mod mtu;
+/// Operational states and name-based queries.
 pub mod state;
+/// Interface types and platform-specific identifiers.
 pub mod types;
 
 use crate::interface::interface::Interface;

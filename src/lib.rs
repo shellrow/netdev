@@ -1,4 +1,4 @@
-//! Cross-platform library for enumerating network interfaces and their addresses, link properties, and traffic counters.
+//! Discover network interfaces and inspect their addresses, link properties and traffic counters.
 //!
 //! [`interfaces`] captures a snapshot and yields owned [`Interface`] values.
 //! Discovery is synchronous and best effort. An empty snapshot can mean
@@ -34,21 +34,28 @@
 //!   between readers and writers because it changes the fields on [`Interface`].
 //! - On Android, initialize `ndk-context` before discovery or statistics refresh
 //!   with the default `android-jni` feature. A missing context can abort the
-//!   process with `panic = "abort"`. Standalone binaries can disable defaults
-//!   and enable `gateway` separately.
+//!   process with `panic = "abort"`. If the panic unwinds, netdev skips JNI
+//!   queries for the rest of the process. Keep the context alive until all
+//!   calls finish. Standalone binaries can disable defaults and enable
+//!   `gateway` separately.
 //! - On macOS, `macos-wifi-tx-rate` enables synchronous Wi-Fi transmit rate
 //!   queries through CoreWLAN. The default `macos-sc-bindings` feature enables
 //!   additional SystemConfiguration bindings. Basic discovery works without it.
+//!   A sandbox may prevent netdev from reading display names and DHCP settings.
 //! - On iOS and tvOS, discovery can wait up to 800 ms for a network path update.
 //! - On Windows, `gateway` can cause ARP requests during discovery.
 //! - On illumos, traffic counters, gateway addresses and DNS servers are unavailable.
 
+/// Interface discovery, addresses and link properties.
 pub mod interface;
+/// Network devices, IP addresses and MAC addresses.
 pub mod net;
 mod os;
 pub mod prelude;
 #[cfg(feature = "gateway")]
+/// Default gateway lookup and errors shared by default route queries.
 pub mod route;
+/// Per-interface traffic statistics.
 pub mod stats;
 
 pub use ipnet;
