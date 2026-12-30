@@ -270,6 +270,22 @@ fn interface_types_remain_exhaustive_and_preserve_unknown_codes() {
     assert_eq!(kind.value(), 123456);
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_unmapped_interface_types_decode_as_unknown() {
+    use netdev::interface::types::InterfaceType::*;
+
+    for kind in [Bridge, Can, PeerToPeerWireless, Wwan] {
+        assert_eq!(kind.value(), u32::MAX, "{kind:?}");
+    }
+    assert_eq!(InterfaceType::try_from(u32::MAX), Ok(Unknown));
+    assert_eq!(Unknown.value(), 1);
+    assert_eq!(InterfaceType::try_from(1), Ok(Unknown));
+
+    let code = u32::MAX - 1;
+    assert_eq!(InterfaceType::try_from(code), Ok(UnknownWithValue(code)));
+}
+
 #[cfg(any(
     target_vendor = "apple",
     target_os = "freebsd",

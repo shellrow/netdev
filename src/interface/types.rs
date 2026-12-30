@@ -128,10 +128,9 @@ impl InterfaceType {
         )
     }
 
-    /// Returns the native numeric type identifier for the current target platform.
+    /// Returns the Windows interface type code or `u32::MAX` for unmapped variants.
     ///
-    /// For variants that have no direct mapping on the current platform, this method returns
-    /// `u32::MAX`.
+    /// Both `1` and `u32::MAX` decode to [`Self::Unknown`], whose code is `1`.
     #[cfg(target_os = "windows")]
     pub fn value(&self) -> u32 {
         match *self {
@@ -278,6 +277,8 @@ impl TryFrom<u32> for InterfaceType {
     type Error = ();
     fn try_from(v: u32) -> Result<Self, Self::Error> {
         match v {
+            #[cfg(target_os = "windows")]
+            u32::MAX => Ok(InterfaceType::Unknown),
             x if x == InterfaceType::Unknown.value() => Ok(InterfaceType::Unknown),
             x if x == InterfaceType::Ethernet.value() => Ok(InterfaceType::Ethernet),
             x if x == InterfaceType::TokenRing.value() => Ok(InterfaceType::TokenRing),
