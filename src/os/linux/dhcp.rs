@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DhcpState {
@@ -7,22 +8,32 @@ pub(crate) struct DhcpState {
     pub v6: Option<bool>,
 }
 
-impl DhcpState {
-    fn merge_missing(&mut self, other: DhcpState) {
-        if self.v4.is_none() {
-            self.v4 = other.v4;
-        }
-        if self.v6.is_none() {
-            self.v6 = other.v6;
-        }
-    }
+/// Read profiles at most once per enumeration, only if systemd leaves gaps.
+#[derive(Default)]
+pub(super) struct DhcpLookup {
+    profiles: Option<HashMap<String, ProfileMethods>>,
 }
 
-pub(crate) fn dhcp_state(iface_name: &str, ifindex: u32) -> DhcpState {
-    let mut state = systemd_networkd_dhcp_state(ifindex);
-    state.merge_missing(systemd_lease_dhcp_state(ifindex));
-    state.merge_missing(network_manager_dhcp_state(iface_name));
-    state
+impl DhcpLookup {
+    pub(super) fn get(&mut self, iface_name: &str, ifindex: u32) -> DhcpState {
+        let mut state = systemd_networkd_dhcp_state(ifindex);
+        if state.v4.is_none() {
+            state.v4 = systemd_ipv4_lease(ifindex);
+        }
+        self.fill_from_profiles(iface_name, state)
+    }
+
+    fn fill_from_profiles(&mut self, iface_name: &str, mut state: DhcpState) -> DhcpState {
+        if state.v4.is_some() && state.v6.is_some() {
+            return state;
+        }
+        let profiles = self.profiles.get_or_insert_with(network_manager_profiles);
+        if let Some(methods) = profiles.get(iface_name) {
+            state.v4 = state.v4.or(methods.v4.value());
+            state.v6 = state.v6.or(methods.v6.value());
+        }
+        state
+    }
 }
 
 fn systemd_networkd_dhcp_state(ifindex: u32) -> DhcpState {
@@ -36,53 +47,66 @@ fn systemd_networkd_dhcp_state(ifindex: u32) -> DhcpState {
     parse_systemd_networkd_link(&content)
 }
 
-fn systemd_lease_dhcp_state(ifindex: u32) -> DhcpState {
+fn systemd_ipv4_lease(ifindex: u32) -> Option<bool> {
     if ifindex == 0 {
-        return DhcpState::default();
+        return None;
     }
     let path = PathBuf::from(format!("/run/systemd/netif/leases/{ifindex}"));
-    match fs::read_to_string(path) {
-        Ok(_) => DhcpState {
-            v4: Some(true),
-            v6: None,
-        },
-        Err(_) => DhcpState::default(),
+    fs::read_to_string(path).is_ok().then_some(true)
+}
+
+#[derive(Default)]
+struct ProfileMethods {
+    v4: Agreement,
+    v6: Agreement,
+}
+
+// A later profile cannot resolve a disagreement between earlier profiles.
+#[derive(Default)]
+enum Agreement {
+    #[default]
+    Unset,
+    Known(bool),
+    Conflict,
+}
+
+impl Agreement {
+    fn record(&mut self, value: Option<bool>) {
+        let Some(value) = value else { return };
+        match *self {
+            Self::Unset => *self = Self::Known(value),
+            Self::Known(previous) if previous != value => *self = Self::Conflict,
+            _ => {}
+        }
+    }
+
+    fn value(&self) -> Option<bool> {
+        match *self {
+            Self::Known(value) => Some(value),
+            Self::Unset | Self::Conflict => None,
+        }
     }
 }
 
-fn network_manager_dhcp_state(iface_name: &str) -> DhcpState {
+fn network_manager_profiles() -> HashMap<String, ProfileMethods> {
+    let mut profiles = HashMap::new();
     for dir in [
         "/run/NetworkManager/system-connections",
         "/etc/NetworkManager/system-connections",
     ] {
-        let state = network_manager_dir_dhcp_state(Path::new(dir), iface_name);
-        if state.v4.is_some() || state.v6.is_some() {
-            return state;
-        }
-    }
-    DhcpState::default()
-}
-
-fn network_manager_dir_dhcp_state(dir: &Path, iface_name: &str) -> DhcpState {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return DhcpState::default();
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
-        if !file_type.is_file() {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let state = parse_network_manager_connection(&content, iface_name);
-        if state.v4.is_some() || state.v6.is_some() {
-            return state;
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(entry.path()) {
+                record_network_manager_connection(&mut profiles, &content);
+            }
         }
     }
-    DhcpState::default()
+    profiles
 }
 
 fn parse_systemd_networkd_link(content: &str) -> DhcpState {
@@ -138,11 +162,14 @@ fn parse_systemd_dhcp_value(value: &str) -> DhcpState {
     }
 }
 
-fn parse_network_manager_connection(content: &str, iface_name: &str) -> DhcpState {
+fn record_network_manager_connection(
+    profiles: &mut HashMap<String, ProfileMethods>,
+    content: &str,
+) {
     let mut section = "";
-    let mut connection_matches = false;
-    let mut ipv4_method = None;
-    let mut ipv6_method = None;
+    let mut iface_name = "";
+    let mut v4 = None;
+    let mut v6 = None;
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -157,27 +184,20 @@ fn parse_network_manager_connection(content: &str, iface_name: &str) -> DhcpStat
             continue;
         };
         match (section, key) {
-            ("connection", "interface-name") => {
-                connection_matches = value == iface_name;
-            }
-            ("ipv4", "method") => {
-                ipv4_method = Some(value);
-            }
-            ("ipv6", "method") => {
-                ipv6_method = Some(value);
-            }
+            ("connection", "interface-name") => iface_name = value,
+            ("ipv4", "method") => v4 = parse_network_manager_ipv4_method(value),
+            ("ipv6", "method") => v6 = parse_network_manager_ipv6_method(value),
             _ => {}
         }
     }
 
-    if !connection_matches {
-        return DhcpState::default();
+    if iface_name.is_empty() || (v4.is_none() && v6.is_none()) {
+        return;
     }
 
-    DhcpState {
-        v4: ipv4_method.and_then(parse_network_manager_ipv4_method),
-        v6: ipv6_method.and_then(parse_network_manager_ipv6_method),
-    }
+    let methods = profiles.entry(iface_name.to_owned()).or_default();
+    methods.v4.record(v4);
+    methods.v6.record(v6);
 }
 
 fn parse_network_manager_ipv4_method(method: &str) -> Option<bool> {
@@ -204,9 +224,20 @@ fn split_key_value(line: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DhcpState, parse_network_manager_connection, parse_network_manager_ipv4_method,
+        DhcpLookup, DhcpState, parse_network_manager_ipv4_method,
         parse_network_manager_ipv6_method, parse_systemd_networkd_link,
+        record_network_manager_connection,
     };
+
+    fn lookup_with_profiles(contents: &[&str]) -> DhcpLookup {
+        let mut profiles = Default::default();
+        for content in contents {
+            record_network_manager_connection(&mut profiles, content);
+        }
+        DhcpLookup {
+            profiles: Some(profiles),
+        }
+    }
 
     #[test]
     fn parses_systemd_networkd_dhcp_values() {
@@ -275,17 +306,75 @@ method=auto
 [ipv6]
 method=dhcp
 ";
+        let mut lookup = lookup_with_profiles(&[content]);
         assert_eq!(
-            parse_network_manager_connection(content, "eth0"),
+            lookup.get("eth0", 0),
             DhcpState {
                 v4: Some(true),
                 v6: Some(true),
             }
         );
+        assert_eq!(lookup.get("wlan0", 0), DhcpState::default());
+    }
+
+    #[test]
+    fn conflicting_profiles_leave_only_the_disputed_family_unknown() {
+        let auto = "[connection]\ninterface-name=eth0\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=dhcp";
+        let manual =
+            "[connection]\ninterface-name=eth0\n[ipv4]\nmethod=manual\n[ipv6]\nmethod=dhcp";
+        for profiles in [[auto, manual], [manual, auto]] {
+            let mut lookup = lookup_with_profiles(&profiles);
+            assert_eq!(
+                lookup.get("eth0", 0),
+                DhcpState {
+                    v4: None,
+                    v6: Some(true),
+                }
+            );
+        }
+
+        let disabled = "[connection]\ninterface-name=eth0\n[ipv6]\nmethod=disabled";
+        let mut lookup = lookup_with_profiles(&[auto, disabled, auto]);
         assert_eq!(
-            parse_network_manager_connection(content, "wlan0"),
-            DhcpState::default()
+            lookup.get("eth0", 0),
+            DhcpState {
+                v4: Some(true),
+                v6: None,
+            }
         );
+    }
+
+    #[test]
+    fn profiles_fill_missing_families_without_overriding_systemd() {
+        let v4 = "[connection]\ninterface-name=eth0\n[ipv4]\nmethod=auto\n[ipv6]\nmethod=auto";
+        let v6 = "[connection]\ninterface-name=eth0\n[ipv6]\nmethod=manual";
+        let other = "[connection]\ninterface-name=eth1\n[ipv4]\nmethod=manual";
+        let mut lookup = lookup_with_profiles(&[v4, v6, other]);
+        assert_eq!(
+            lookup.get("eth0", 0),
+            DhcpState {
+                v4: Some(true),
+                v6: Some(false),
+            }
+        );
+        assert_eq!(lookup.get("eth1", 0).v4, Some(false));
+
+        let systemd = parse_systemd_networkd_link("DHCP6_CLIENT_DUID=00:01");
+        assert_eq!(
+            lookup.fill_from_profiles("eth0", systemd),
+            DhcpState {
+                v4: Some(true),
+                v6: Some(true),
+            }
+        );
+    }
+
+    #[test]
+    fn complete_systemd_state_skips_profile_loading() {
+        let mut lookup = DhcpLookup::default();
+        let state = parse_systemd_networkd_link("DHCP=ipv6");
+        assert_eq!(lookup.fill_from_profiles("eth0", state), state);
+        assert!(lookup.profiles.is_none());
     }
 
     #[test]
