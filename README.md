@@ -23,7 +23,7 @@ A cross-platform Rust library for discovering and inspecting network interfaces.
 - macOS
 - Windows
 - Android
-- iOS and tvOS
+- iOS 13.0+ and tvOS 13.0+
 - FreeBSD, NetBSD, and OpenBSD
 - illumos
 
