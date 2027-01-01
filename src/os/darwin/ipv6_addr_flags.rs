@@ -49,3 +49,12 @@ pub(crate) fn get_ipv6_addr_flags(ifname: &str, addr: &Ipv6Addr) -> Ipv6AddrFlag
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn request_size_matches_the_ioctl_payload() {
+        let bytes = (super::SIOCGIFAFLAG_IN6 >> 16) & 0x1fff;
+        assert_eq!(size_of::<libc::in6_ifreq>(), bytes as usize);
+    }
+}

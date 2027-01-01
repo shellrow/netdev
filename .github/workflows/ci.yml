@@ -3,13 +3,38 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v1]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  msrv:
+    name: Rust 1.88 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.88.0 --profile minimal --no-self-update
+      - run: cargo +1.88.0 test --no-default-features
+      - run: cargo +1.88.0 test --all-features
+      - name: Check Android and BSD targets on Rust 1.88
+        if: runner.os == 'Linux'
+        run: |
+          for target in aarch64-linux-android x86_64-unknown-freebsd x86_64-unknown-netbsd; do
+            rustup target add --toolchain 1.88.0 "$target"
+            cargo +1.88.0 check --target "$target" --all-features --tests
+          done
+      - name: Check the prebuilt tvOS target on Rust 1.95
+        if: runner.os == 'macOS'
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update --target aarch64-apple-tvos
+          cargo +1.95.0 check --target aarch64-apple-tvos --all-features --tests
+
   native:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -25,11 +50,27 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
 
-      - name: Test default Apple features
-        if: runner.os == 'macOS'
-        run: cargo test
+      - run: cargo test
       - run: cargo test --all-features
       - run: cargo test --no-default-features
+
+      - name: Test isolated features and downstream feature unification
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --no-default-features --features serde
+          cargo test --no-default-features --features gateway
+          cargo test --no-default-features --features gateway,serde
+          cargo fmt --manifest-path tests/consumers/Cargo.toml --all --check
+          cargo test --manifest-path tests/consumers/Cargo.toml -p minimal-consumer
+          cargo test --manifest-path tests/consumers/Cargo.toml -p gateway-consumer
+
+      - name: Test macOS feature aliases
+        if: runner.os == 'macOS'
+        run: |
+          for features in macos-sc-bindings apple-system-configuration-extra macos-wifi-tx-rate apple-wifi-extra; do
+            cargo test --no-default-features --features "$features" --test contracts
+          done
+          cargo test --manifest-path tests/consumers/Cargo.toml --workspace --features gateway-consumer/mixed-platform-features
 
       - name: Check public documentation
         if: runner.os == 'Linux'
@@ -43,8 +84,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-tvos
-          cargo check --target aarch64-apple-ios --all-features
-          cargo check --target aarch64-apple-tvos --all-features
+          cargo check --target aarch64-apple-ios --all-features --tests
+          cargo check --target aarch64-apple-tvos --all-features --tests
 
   cross:
     name: Cross-target checks
@@ -56,5 +97,14 @@ jobs:
           targets=(x86_64-unknown-linux-musl i686-unknown-linux-musl armv7-linux-androideabi aarch64-linux-android x86_64-unknown-freebsd x86_64-unknown-netbsd)
           rustup target add "${targets[@]}"
           for target in "${targets[@]}"; do
-            cargo check --target "$target" --all-features
+            cargo check --target "$target" --all-features --tests
+          done
+      - name: Check Android feature aliases
+        run: |
+          for target in armv7-linux-androideabi aarch64-linux-android; do
+            cargo check --target "$target" --no-default-features --tests
+            for features in android-jni android-extra; do
+              cargo check --target "$target" --no-default-features --features "$features" --tests
+            done
+            cargo check --target "$target" --manifest-path tests/consumers/Cargo.toml -p gateway-consumer --features mixed-platform-features --tests
           done

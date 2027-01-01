@@ -1,4 +1,4 @@
-#[cfg(feature = "android-extra")]
+#[cfg(feature = "android-jni")]
 pub mod api;
 pub mod flags;
 pub mod interface;

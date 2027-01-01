@@ -1,0 +1,24 @@
+[workspace]
+members = ["minimal"]
+
+[package]
+name = "gateway-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+netdev = { path = "../..", default-features = false, features = ["gateway"] }
+minimal-consumer = { path = "minimal" }
+
+[features]
+mixed-platform-features = [
+    "minimal-consumer/legacy-platform-features",
+    "netdev/android-jni",
+    "netdev/macos-sc-bindings",
+    "netdev/macos-wifi-tx-rate",
+]
+
+[[test]]
+name = "unification"
+path = "unification.rs"

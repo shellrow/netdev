@@ -167,7 +167,7 @@ fn roundup(len: usize) -> usize {
 }
 
 #[inline]
-fn normalize_scoped_v6(gw: Ipv6Addr) -> Ipv6Addr {
+pub(crate) fn normalize_scoped_v6(gw: Ipv6Addr) -> Ipv6Addr {
     // Unicast link-local: fe80::/10 (in practice often fe80::/64)
     let oct = gw.octets();
     let is_unicast_ll = oct[0] == 0xfe && (oct[1] & 0xc0) == 0x80;

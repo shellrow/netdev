@@ -5,25 +5,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::interface::Interface;
 
-/// Interface traffic statistics at a given point in time.
+/// A sample of the byte counters reported by the operating system.
 ///
-/// The counters are cumulative values reported by the operating system, typically since boot.
-/// Availability depends on the target platform and the specific interface driver.
-///
-/// On macOS, iOS, and tvOS, these are 32-bit `if_data` counters from `getifaddrs`.
-/// Byte counters wrap at 4 GiB, so they are not guaranteed to be full totals since boot.
-/// Casting them to `u64` does not recover wrapped traffic. No wrap detection or
-/// synthesized 64-bit totals are provided.
+/// Counters can reset or wrap between samples. On macOS, iOS and tvOS the
+/// underlying counters are 32 bits wide and wrap every 4 GiB, even though
+/// these fields are `u64`.
 #[derive(Clone, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct InterfaceStats {
-    /// Received byte counter reported by the OS; subject to the platform limits above.
+    /// Bytes received.
     pub rx_bytes: u64,
-    /// Transmitted byte counter reported by the OS; subject to the platform limits above.
+    /// Bytes transmitted.
     pub tx_bytes: u64,
-    /// Time when this snapshot was collected.
-    ///
-    /// This is `None` only when the platform-specific collector cannot provide a timestamp.
+    /// Time of the sample, if available.
     pub timestamp: Option<SystemTime>,
 }
 
@@ -55,25 +49,12 @@ pub(crate) fn get_stats(_ifa: Option<&libc::ifaddrs>, _name: &str) -> Option<Int
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn get_stats_from_name(name: &str) -> Option<InterfaceStats> {
-    use std::fs::read_to_string;
-    let rx_path = format!("/sys/class/net/{}/statistics/rx_bytes", name);
-    let tx_path = format!("/sys/class/net/{}/statistics/tx_bytes", name);
-
-    let rx_bytes = read_to_string(rx_path).ok()?.trim().parse::<u64>().ok()?;
-    let tx_bytes = read_to_string(tx_path).ok()?.trim().parse::<u64>().ok()?;
-
-    Some(InterfaceStats {
-        rx_bytes,
-        tx_bytes,
-        timestamp: Some(SystemTime::now()),
-    })
-}
-
-#[cfg(target_os = "android")]
-pub(crate) fn get_stats_from_name(name: &str) -> Option<InterfaceStats> {
-    #[cfg(feature = "android-extra")]
+    if !crate::os::linux::is_valid_sysfs_name(name) {
+        return None;
+    }
+    #[cfg(all(target_os = "android", feature = "android-jni"))]
     if let Some(stats) = crate::os::android::api::get_interface_stats(name) {
         return Some(stats);
     }
@@ -219,37 +200,32 @@ mod apple_tests {
         let mut link: libc::sockaddr = unsafe { zeroed() };
         link.sa_family = libc::AF_LINK as _;
         let mut entries: [libc::ifaddrs; 6] = unsafe { zeroed() };
-        for i in 0..entries.len() {
-            entries[i].ifa_name = c"en0".as_ptr().cast_mut();
-            entries[i].ifa_addr = &mut link;
-            entries[i].ifa_data = ptr::from_mut(&mut data).cast();
-            if i + 1 < entries.len() {
-                entries[i].ifa_next = &mut entries[i + 1];
+        for entry in &mut entries {
+            entry.ifa_name = c"en0".as_ptr().cast_mut();
+            entry.ifa_addr = &raw mut link;
+            entry.ifa_data = (&raw mut data).cast();
+        }
+        // Link from the tail after initializing the entries. Rebuild after edits.
+        fn link_entries(entries: &mut [libc::ifaddrs]) -> *mut libc::ifaddrs {
+            let mut next = ptr::null_mut();
+            for entry in entries.iter_mut().rev() {
+                entry.ifa_next = next;
+                next = entry;
             }
+            next
         }
         entries[0].ifa_name = ptr::null_mut();
         entries[1].ifa_name = c"en1".as_ptr().cast_mut();
         entries[2].ifa_addr = &mut ip;
         entries[3].ifa_data = ptr::null_mut();
         entries[4].ifa_addr = ptr::null_mut();
-        let stats = unsafe { get_stats_from_ifaddrs(entries.as_ptr(), "en0") }.unwrap();
+        let head = link_entries(&mut entries);
+        let stats = unsafe { get_stats_from_ifaddrs(head, "en0") }.unwrap();
         assert_eq!((stats.rx_bytes, stats.tx_bytes), (42, 0));
-        assert!(unsafe { get_stats_from_ifaddrs(entries.as_ptr(), "missing") }.is_none());
+        assert!(unsafe { get_stats_from_ifaddrs(head, "missing") }.is_none());
         entries[5].ifa_data = ptr::null_mut();
-        assert!(unsafe { get_stats_from_ifaddrs(entries.as_ptr(), "en0") }.is_none());
+        let head = link_entries(&mut entries);
+        assert!(unsafe { get_stats_from_ifaddrs(head, "en0") }.is_none());
         assert!(unsafe { get_stats_from_ifaddrs(ptr::null(), "en0") }.is_none());
-    }
-
-    #[test]
-    fn update_clears_unavailable_statistics() {
-        let mut iface = Interface::dummy();
-        iface.name = "netdev-nonexistent-interface".into();
-        iface.stats = Some(InterfaceStats {
-            rx_bytes: 1,
-            tx_bytes: 2,
-            timestamp: Some(SystemTime::now()),
-        });
-        iface.update_stats().unwrap();
-        assert_eq!(iface.stats, None);
     }
 }

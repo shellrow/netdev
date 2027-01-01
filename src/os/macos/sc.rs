@@ -1,7 +1,6 @@
 //! SystemConfiguration::NetworkInterface-related types and functions for macOS.
 
 use crate::interface::types::InterfaceType;
-use mac_addr::MacAddr;
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_system_configuration::SCNetworkInterface;
 use std::collections::HashMap;
@@ -14,8 +13,6 @@ const SC_PREFS_PATH: &str = "/Library/Preferences/SystemConfiguration/preference
 pub(crate) struct SCInterface {
     #[allow(dead_code)]
     pub bsd_name: String,
-    #[allow(dead_code)]
-    pub mac: Option<MacAddr>,
     pub friendly_name: Option<String>,
     pub sc_type: Option<String>,
     #[allow(dead_code)]
@@ -73,17 +70,12 @@ pub(crate) fn get_sc_interface_map() -> HashMap<String, SCInterface> {
 
         let friendly_name = sc_iface.localized_display_name().map(|s| s.to_string());
 
-        let mac: Option<MacAddr> = sc_iface
-            .hardware_address_string()
-            .map(|mac_str| MacAddr::from_hex_format(&mac_str.to_string()));
-
         if_map.insert(
             name.clone(),
             SCInterface {
                 bsd_name: name,
                 friendly_name,
                 sc_type: sc_if_type,
-                mac,
                 active: None,
                 dhcp_v4_enabled: None,
                 dhcp_v6_enabled: None,
@@ -136,26 +128,12 @@ fn load_sc_interfaces_plist_map(bytes: &[u8]) -> HashMap<String, SCInterface> {
 
         let active = d.get("Active").and_then(|v| v.as_boolean());
 
-        let mac = d
-            .get("IOMACAddress")
-            .and_then(|v| v.as_data())
-            .and_then(|data| {
-                if data.len() == 6 {
-                    let mut a = [0u8; 6];
-                    a.copy_from_slice(data);
-                    Some(MacAddr::from_octets(a))
-                } else {
-                    None
-                }
-            });
-
         map.insert(
             bsd.clone(),
             SCInterface {
                 bsd_name: bsd,
                 friendly_name,
                 sc_type,
-                mac,
                 active,
                 dhcp_v4_enabled: None,
                 dhcp_v6_enabled: None,
@@ -262,7 +240,6 @@ fn insert_service_metadata(map: &mut HashMap<String, SCInterface>, service: &pli
         bsd_name.to_string(),
         SCInterface {
             bsd_name: bsd_name.to_string(),
-            mac: None,
             friendly_name,
             sc_type,
             active: None,
@@ -297,9 +274,6 @@ fn merge_sc_interface_maps(
             ..SCInterface::default()
         });
 
-        if entry.mac.is_none() {
-            entry.mac = overlay_iface.mac;
-        }
         if overlay_iface.friendly_name.is_some() {
             entry.friendly_name = overlay_iface.friendly_name;
         }
@@ -340,66 +314,80 @@ fn resolve_plist_reads(
         (Ok(prefs), Ok(ifaces)) => Ok(merge_sc_interface_maps(ifaces, prefs)),
         (Err(_), Ok(ifaces)) => Ok(ifaces),
         (Ok(prefs), Err(_)) if !prefs.is_empty() => Ok(prefs),
-        // Preserve FD exhaustion so the caller skips the SystemConfiguration fallback.
-        (Err(err), Err(_)) if is_fd_exhausted(&err) => Err(err),
+        // Do not let an ordinary interfaces error mask a reason to skip the fallback.
+        (Err(err), Err(_)) if should_skip_sc_fallback(&err) => Err(err),
         (_, Err(err)) => Err(err),
     }
 }
 
-pub(super) fn is_fd_exhausted(err: &io::Error) -> bool {
-    matches!(err.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE))
+/// `SCNetworkInterfaceGetLocalizedDisplayName` can crash in CoreFoundation
+/// when file descriptors are exhausted or ICU data is inaccessible. A sandbox
+/// that denies access to either plist may also block access to ICU data.
+pub(super) fn should_skip_sc_fallback(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::EPERM | libc::EACCES)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        SCInterface, is_fd_exhausted, load_sc_preferences_plist_map,
-        map_ipv4_config_method_to_dhcp_v4, map_ipv6_config_method_to_dhcp_v6, resolve_plist_reads,
+        SCInterface, load_sc_preferences_plist_map, map_ipv4_config_method_to_dhcp_v4,
+        map_ipv6_config_method_to_dhcp_v6, resolve_plist_reads, should_skip_sc_fallback,
     };
     use std::{collections::HashMap, io::Error};
 
+    const SKIP_FALLBACK_ERRORS: [i32; 4] = [libc::EMFILE, libc::ENFILE, libc::EPERM, libc::EACCES];
+
     #[test]
-    fn detects_fd_exhaustion() {
-        assert!(is_fd_exhausted(&Error::from_raw_os_error(libc::EMFILE)));
-        assert!(is_fd_exhausted(&Error::from_raw_os_error(libc::ENFILE)));
-        assert!(!is_fd_exhausted(&Error::from_raw_os_error(libc::ENOENT)));
-        assert!(!is_fd_exhausted(&Error::other("other")));
+    fn preserves_a_refused_interfaces_read() {
+        for preferences in [
+            Ok(HashMap::new()),
+            Err(Error::from_raw_os_error(libc::EPERM)),
+        ] {
+            let err = resolve_plist_reads(preferences, Err(Error::from_raw_os_error(libc::EPERM)))
+                .unwrap_err();
+            assert!(should_skip_sc_fallback(&err));
+        }
     }
 
     #[test]
-    fn preserves_fd_exhaustion_from_either_plist() {
-        for exhausted in [libc::EMFILE, libc::ENFILE] {
-            for (first, second) in [(exhausted, libc::ENOENT), (libc::ENOENT, exhausted)] {
+    fn preserves_fd_exhaustion_or_refusal_from_either_plist() {
+        for code in SKIP_FALLBACK_ERRORS {
+            for (first, second) in [(code, libc::ENOENT), (libc::ENOENT, code)] {
                 let err = resolve_plist_reads(
                     Err(Error::from_raw_os_error(first)),
                     Err(Error::from_raw_os_error(second)),
                 )
                 .unwrap_err();
-                assert_eq!(err.raw_os_error(), Some(exhausted));
+                assert_eq!(err.raw_os_error(), Some(code));
+                assert!(should_skip_sc_fallback(&err));
             }
         }
     }
 
     #[test]
-    fn keeps_metadata_when_the_other_plist_hits_fd_exhaustion() {
-        let metadata = HashMap::from([("en0".to_owned(), SCInterface::default())]);
-        let exhausted = || Err(Error::from_raw_os_error(libc::EMFILE));
-        let prefs = resolve_plist_reads(Ok(metadata.clone()), exhausted()).unwrap();
-        let ifaces = resolve_plist_reads(exhausted(), Ok(metadata)).unwrap();
-        assert!(prefs.contains_key("en0"));
-        assert!(ifaces.contains_key("en0"));
+    fn keeps_metadata_when_the_other_plist_cannot_be_read() {
+        for code in SKIP_FALLBACK_ERRORS {
+            let metadata = HashMap::from([("en0".to_owned(), SCInterface::default())]);
+            let failed = || Err(Error::from_raw_os_error(code));
+            let prefs = resolve_plist_reads(Ok(metadata.clone()), failed()).unwrap();
+            let ifaces = resolve_plist_reads(failed(), Ok(metadata)).unwrap();
+            assert!(prefs.contains_key("en0"));
+            assert!(ifaces.contains_key("en0"));
+        }
     }
 
     #[test]
     fn preserves_interfaces_error_for_ordinary_fallback() {
-        for preferences in [
-            Ok(HashMap::new()),
-            Err(Error::from_raw_os_error(libc::EACCES)),
-        ] {
+        for preferences in [Ok(HashMap::new()), Err(Error::from_raw_os_error(libc::EIO))] {
             let err = resolve_plist_reads(preferences, Err(Error::from_raw_os_error(libc::ENOENT)))
                 .unwrap_err();
             assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
+            assert!(!should_skip_sc_fallback(&err));
         }
+        assert!(!should_skip_sc_fallback(&Error::other("other")));
     }
 
     #[test]

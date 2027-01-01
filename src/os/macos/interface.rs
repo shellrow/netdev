@@ -1,7 +1,11 @@
 use crate::os::darwin::types::{get_functional_type, interface_type_by_name};
-use crate::os::macos::sc::{get_sc_interface_map, is_fd_exhausted, read_sc_plist_interface_map};
-#[cfg(feature = "apple-wifi-extra")]
+use crate::os::macos::sc::{
+    get_sc_interface_map, read_sc_plist_interface_map, should_skip_sc_fallback,
+};
+#[cfg(feature = "macos-wifi-tx-rate")]
 use crate::os::macos::wifi::get_wifi_transmit_rate;
+#[cfg(feature = "gateway")]
+use crate::os::unix::route::{attach_gateways, mark_default};
 use crate::{
     interface::interface::Interface,
     os::{macos::sc::SCInterface, unix::interface::unix_interfaces},
@@ -10,23 +14,19 @@ use crate::{
 
 use std::collections::HashMap;
 
-pub fn interfaces() -> Vec<Interface> {
-    let mut ifaces: Vec<Interface> = unix_interfaces();
+pub(crate) fn fill_interfaces(ifaces: &mut Vec<Interface>) {
+    unix_interfaces(ifaces);
 
     let if_extra_map: HashMap<String, SCInterface> = match read_sc_plist_interface_map() {
         Ok(map) => map,
-        // With no free file descriptors, SystemConfiguration cannot map its
-        // preferences and SCNetworkInterfaceGetLocalizedDisplayName crashes
-        // inside CoreFoundation. Return the interfaces without SC metadata.
-        Err(err) if is_fd_exhausted(&err) => HashMap::new(),
-        // Fallback to SCNetworkInterfaceCopyAll ...
+        Err(err) if should_skip_sc_fallback(&err) => HashMap::new(),
         Err(_) => get_sc_interface_map(),
     };
 
     #[cfg(feature = "gateway")]
     let gateway_map = crate::os::darwin::route::get_gateway_map();
 
-    for iface in &mut ifaces {
+    for iface in ifaces.iter_mut() {
         // If interface type is Ethernet, try to get a more accurate type
         if iface.if_type == InterfaceType::Ethernet {
             let ft: InterfaceType = get_functional_type(&iface.name);
@@ -49,30 +49,20 @@ pub fn interfaces() -> Vec<Interface> {
             iface.dhcp_v6_enabled = sc_inface.dhcp_v6_enabled;
         }
 
-        #[cfg(feature = "apple-wifi-extra")]
+        #[cfg(feature = "macos-wifi-tx-rate")]
         if iface.if_type == InterfaceType::Wireless80211 && iface.is_up() {
             iface.transmit_speed = get_wifi_transmit_rate(&iface.name).or(iface.transmit_speed);
-        }
-
-        #[cfg(feature = "gateway")]
-        {
-            if let Some(gateway) = gateway_map.get(&iface.index) {
-                iface.gateway = Some(gateway.clone());
-            }
         }
     }
 
     #[cfg(feature = "gateway")]
     {
-        if let Some(local_ip) = crate::net::ip::get_local_ipaddr() {
-            if let Some(idx) = crate::interface::pick_default_iface_index(&ifaces, local_ip) {
-                if let Some(iface) = ifaces.iter_mut().find(|it| it.index == idx) {
-                    iface.default = true;
-                    iface.dns_servers = crate::os::unix::dns::get_system_dns_conf();
-                }
-            }
-        }
+        attach_gateways(ifaces, gateway_map, std::convert::identity);
+        mark_default(
+            ifaces,
+            crate::net::ip::local_ip_addr(),
+            None,
+            crate::os::unix::dns::get_system_dns_conf,
+        );
     }
-
-    ifaces
 }

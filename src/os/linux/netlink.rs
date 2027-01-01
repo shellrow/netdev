@@ -1,4 +1,4 @@
-use crate::os::linux::netlink_data::ip_from_addr;
+use crate::os::linux::netlink_data::{IfRow, ip_from_addr};
 use netlink_packet_core::NetlinkPayload;
 use netlink_packet_route::{
     RouteNetlinkMessage,
@@ -6,7 +6,9 @@ use netlink_packet_route::{
     link::{LinkAttribute, LinkMessage},
 };
 use netlink_sys::{Socket, protocols::NETLINK_ROUTE};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
+#[cfg(feature = "gateway")]
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::{collections::HashMap, io};
 
 #[cfg(feature = "gateway")]
@@ -274,19 +276,6 @@ fn mtu_from_link(link: &LinkMessage) -> Option<u32> {
         }
     }
     None
-}
-
-#[derive(Debug, Clone)]
-pub struct IfRow {
-    pub index: u32,
-    pub name: String,
-    pub mac: Option<[u8; 6]>,
-    pub ipv4: Vec<(Ipv4Addr, u8)>,
-    pub ipv6: Vec<(Ipv6Addr, u8)>,
-    pub ipv6_addr_flags: Vec<u32>,
-    pub flags: u32,
-    pub mtu: Option<u32>,
-    pub stats: Option<crate::stats::counters::InterfaceStats>,
 }
 
 pub fn collect_interfaces() -> io::Result<Vec<IfRow>> {

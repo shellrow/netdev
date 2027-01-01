@@ -2,48 +2,23 @@
 
 /// State flags for a single IPv6 address.
 ///
-/// All fields default to `false` when the platform does not provide the
-/// corresponding information.
-///
-/// Flags are collected from platform-specific sources:
-///
-/// - **Linux/Android**: netlink `IFA_FLAGS` attribute (`IFA_F_*` from [`<linux/if_addr.h>`])
-/// - **macOS** uses the `SIOCGIFAFLAG_IN6` ioctl (`IN6_IFF_*` from [`<netinet6/in6_var.h>`][xnu]).
-/// - **iOS and tvOS** return `false` for all flags.
-/// - **FreeBSD/OpenBSD/NetBSD**: `SIOCGIFAFLAG_IN6` ioctl (`IN6_IFF_*` from [`<netinet6/in6_var.h>`][freebsd])
-/// - **Windows**: [`NL_DAD_STATE`] and [`NL_SUFFIX_ORIGIN`] from `IP_ADAPTER_UNICAST_ADDRESS`
-///
-/// [`<linux/if_addr.h>`]: https://github.com/torvalds/linux/blob/master/include/uapi/linux/if_addr.h
-/// [xnu]: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet6/in6_var.h
-/// [freebsd]: https://github.com/freebsd/freebsd-src/blob/main/sys/netinet6/in6_var.h
-/// [`NL_DAD_STATE`]: https://learn.microsoft.com/en-us/windows/win32/api/nldef/ne-nldef-nl_dad_state
-/// [`NL_SUFFIX_ORIGIN`]: https://learn.microsoft.com/en-us/windows/win32/api/nldef/ne-nldef-nl_suffix_origin
+/// An unavailable flag is `false`. On iOS and tvOS all flags are `false`.
+/// The same applies on Linux and Android when discovery falls back to
+/// `getifaddrs` without netlink address flags.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ipv6AddrFlags {
-    /// Preferred lifetime expired; should not be used for new connections.
-    ///
-    /// Sourced from `IFA_F_DEPRECATED` (Linux), `IN6_IFF_DEPRECATED` (BSD),
-    /// or `IpDadStateDeprecated` (Windows).
+    /// The preferred lifetime has expired. Avoid this address for new connections.
     pub deprecated: bool,
-    /// Privacy address ([RFC 4941](https://datatracker.ietf.org/doc/html/rfc4941)).
-    ///
-    /// Sourced from `IFA_F_TEMPORARY` (Linux), `IN6_IFF_TEMPORARY` (BSD),
-    /// or `IpSuffixOriginRandom` (Windows).
+    /// The OS marks the address as temporary.
+    /// On Windows, netdev uses the randomized suffix as a hint.
     pub temporary: bool,
-    /// Undergoing duplicate address detection.
-    ///
-    /// Sourced from `IFA_F_TENTATIVE` (Linux), `IN6_IFF_TENTATIVE` (BSD),
-    /// or `IpDadStateTentative` (Windows).
+    /// Duplicate address detection is in progress.
     pub tentative: bool,
     /// Duplicate address detection failed.
-    ///
-    /// Sourced from `IFA_F_DADFAILED` (Linux), `IN6_IFF_DUPLICATED` (BSD),
-    /// or `IpDadStateDuplicate` (Windows).
     pub duplicated: bool,
-    /// Manually configured, not from SLAAC.
-    ///
-    /// Sourced from `IFA_F_PERMANENT` (Linux). Not available on BSD or Windows.
+    /// Linux or Android reports `IFA_F_PERMANENT`.
+    /// This flag alone does not establish how the address was configured.
     pub permanent: bool,
 }
 

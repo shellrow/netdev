@@ -79,12 +79,8 @@ mod tests {
         // Verified against the native headers on FreeBSD 14.4, OpenBSD 7.9,
         // and NetBSD 10.1. ioctl copies this size in both directions.
         assert_eq!(std::mem::size_of::<In6Ifreq>(), 288);
-        assert_eq!(std::mem::offset_of!(In6Ifreq, ifr_ifru), 16);
+        assert_eq!(std::mem::offset_of!(In6Ifreq, ifr_ifru.addr), 16);
+        assert_eq!(std::mem::offset_of!(In6Ifreq, ifr_ifru.flags6), 16);
         assert_eq!((SIOCGIFAFLAG_IN6 >> 16) & 0x1fff, 288);
-        let mut req: In6Ifreq = unsafe { std::mem::zeroed() };
-        req.ifr_ifru.flags6 = IN6_IFF_TEMPORARY as libc::c_int;
-        let flags_ptr = &raw const req.ifr_ifru.flags6;
-        let addr_ptr = &raw const req.ifr_ifru.addr;
-        assert_eq!(flags_ptr.cast::<u8>(), addr_ptr.cast::<u8>());
     }
 }
